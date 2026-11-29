@@ -100,6 +100,7 @@ export default function GamBanner({
         const slot = googletag.defineSlot(adUnitPath, sizes, elementId);
         if (slot) {
           slot.addService(googletag.pubads());
+          slot.setCollapseEmptyDiv(true, true);
           slotRef.current = slot;
 
           console.log(
@@ -158,24 +159,21 @@ export default function GamBanner({
     };
   }, [adUnitPath, sizes, elementId]);
 
-  if (gamStatus === 'empty') {
-    return null;
-  }
-
   return (
     <div
       className={`gam-ad-wrapper ${className}`}
       data-gam-status={gamStatus}
       style={{
-        margin: '16px auto',
+        margin: gamStatus === 'empty' ? '0' : '16px auto',
         textAlign: 'center',
         width: '100%',
         maxWidth: '100%',
-        display: 'flex',
+        display: gamStatus === 'empty' ? 'none' : 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
         minHeight: gamStatus === 'filled' ? minHeight : 'auto',
+        overflow: 'hidden',
         ...style,
       }}
     >
@@ -230,6 +228,7 @@ export default function GamBanner({
             minHeight: '50px',
             margin: '0 auto',
             textAlign: 'center',
+            display: gamStatus === 'empty' ? 'none' : 'block',
           }}
         />
       )}
