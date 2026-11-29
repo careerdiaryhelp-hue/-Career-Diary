@@ -38,9 +38,20 @@ export default function GamBanner({
 
     // Local dev preview
     if (isLocalDev()) {
+      console.log(
+        `%c[GAM Fallback (LocalDev)]%c Mock ad filled for ${elementId} (unit: ${adUnitPath})`,
+        'color: #8b5cf6; font-weight: bold;',
+        'color: inherit;'
+      );
       setGamStatus('filled');
       return;
     }
+
+    console.log(
+      `%c[GAM Fallback]%c Initializing fallback for element: ${elementId} (unit: ${adUnitPath})`,
+      'color: #8b5cf6; font-weight: bold;',
+      'color: inherit;'
+    );
 
     // Ensure GPT library script is injected
     if (!document.querySelector('script[src*="securepubads.g.doubleclick.net/tag/js/gpt.js"]')) {
@@ -66,6 +77,11 @@ export default function GamBanner({
           googletag.pubads().collapseEmptyDivs();
           googletag.enableServices();
           window.__gamServicesEnabled = true;
+          console.log(
+            `%c[GAM Fallback]%c Google Publisher Tag services enabled`,
+            'color: #8b5cf6; font-weight: bold;',
+            'color: inherit;'
+          );
         }
       } catch (_) {
         try {
@@ -83,11 +99,33 @@ export default function GamBanner({
           slot.addService(googletag.pubads());
           slotRef.current = slot;
 
+          console.log(
+            `%c[GAM Fallback]%c Slot defined for ${elementId}. Requesting ad display...`,
+            'color: #8b5cf6; font-weight: bold;',
+            'color: inherit;'
+          );
+
           const listener = (event: any) => {
             if (event.slot === slot) {
               if (event.isEmpty) {
+                console.warn(
+                  `%c[GAM Fallback]%c Slot ${elementId} returned EMPTY (unfilled by GAM)`,
+                  'color: #ef4444; font-weight: bold;',
+                  'color: inherit;'
+                );
                 setGamStatus('empty');
               } else {
+                console.log(
+                  `%c[GAM Fallback]%c Slot ${elementId} FILLED successfully!`,
+                  'color: #10b981; font-weight: bold;',
+                  'color: inherit;',
+                  {
+                    size: event.size,
+                    creativeId: event.creativeId,
+                    lineItemId: event.lineItemId,
+                    serviceName: event.serviceName,
+                  }
+                );
                 setGamStatus('filled');
               }
             }
@@ -113,6 +151,7 @@ export default function GamBanner({
       if (slotRef.current) {
         googletag.cmd.push(() => {
           try {
+            console.log(`[GAM Fallback] Cleaning up slot for ${elementId}`);
             googletag.destroySlots([slotRef.current]);
           } catch (_) {}
           slotRef.current = null;

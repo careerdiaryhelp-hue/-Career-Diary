@@ -35,6 +35,7 @@ export default function AdSenseBanner({
   const isAdmin = pathname ? pathname.startsWith('/admin') : false;
   const adRef = useRef<HTMLModElement | null>(null);
   const [adStatus, setAdStatus] = useState<'loading' | 'filled' | 'unfilled'>('loading');
+  const loggedStatusRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (isAdmin || !canServeAds()) return;
@@ -52,8 +53,24 @@ export default function AdSenseBanner({
       const hasIframe = Boolean(el.querySelector('iframe'));
 
       if (status === 'filled' || hasIframe) {
+        if (loggedStatusRef.current !== 'filled') {
+          loggedStatusRef.current = 'filled';
+          console.log(
+            `%c[AdSense]%c Slot ${slot} FILLED successfully`,
+            'color: #16a34a; font-weight: bold;',
+            'color: inherit;'
+          );
+        }
         setAdStatus('filled');
       } else if (status === 'unfilled') {
+        if (loggedStatusRef.current !== 'unfilled') {
+          loggedStatusRef.current = 'unfilled';
+          console.warn(
+            `%c[AdSense]%c Slot ${slot} is UNFILLED (empty). Switching to GAM fallback...`,
+            'color: #ea580c; font-weight: bold;',
+            'color: inherit;'
+          );
+        }
         setAdStatus('unfilled');
       }
     };
@@ -81,6 +98,14 @@ export default function AdSenseBanner({
       const hasIframe = Boolean(el.querySelector('iframe'));
       const status = el.getAttribute('data-ad-status');
       if (!hasIframe && status !== 'filled') {
+        if (loggedStatusRef.current !== 'unfilled') {
+          loggedStatusRef.current = 'unfilled';
+          console.warn(
+            `%c[AdSense]%c Slot ${slot} timeout reached (5s, no fill). Switching to GAM fallback...`,
+            'color: #ea580c; font-weight: bold;',
+            'color: inherit;'
+          );
+        }
         setAdStatus('unfilled');
       }
     }, 5000);
@@ -101,6 +126,14 @@ export default function AdSenseBanner({
           timer = setTimeout(tryPush, 150);
         } else {
           // Container is hidden (e.g., mobile < 1360px sidebar or mobile 3-column ad); skip push to avoid availableWidth=0 error
+          if (loggedStatusRef.current !== 'unfilled') {
+            loggedStatusRef.current = 'unfilled';
+            console.warn(
+              `%c[AdSense]%c Slot ${slot} hidden container (width=0). Switching to GAM fallback...`,
+              'color: #ea580c; font-weight: bold;',
+              'color: inherit;'
+            );
+          }
           setAdStatus('unfilled');
         }
         return;
@@ -108,6 +141,11 @@ export default function AdSenseBanner({
 
       try {
         el.dataset.adPushDone = 'true';
+        console.log(
+          `%c[AdSense]%c Requesting ad for slot ${slot}`,
+          'color: #2563eb; font-weight: bold;',
+          'color: inherit;'
+        );
         ((window as any).adsbygoogle = (window as any).adsbygoogle || []).push({});
       } catch (err) {
         // Safe catch

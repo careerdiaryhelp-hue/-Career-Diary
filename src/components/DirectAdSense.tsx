@@ -39,6 +39,7 @@ export default function DirectAdSense({
   const [isAdSafe, setIsAdSafe] = useState(true);
   const [isLocalhost, setIsLocalhost] = useState(false);
   const [adStatus, setAdStatus] = useState('loading');
+  const loggedStatusRef = useRef<string | null>(null);
 
   useEffect(() => {
     setIsAdSafe(canServeAds());
@@ -107,12 +108,28 @@ export default function DirectAdSense({
         insRect.height >= 50;
 
       if (status === 'unfilled') {
+        if (loggedStatusRef.current !== 'unfilled') {
+          loggedStatusRef.current = 'unfilled';
+          console.warn(
+            `%c[DirectAdSense]%c Slot ${activeSlot} is UNFILLED. Switching to GAM fallback...`,
+            'color: #ea580c; font-weight: bold;',
+            'color: inherit;'
+          );
+        }
         setAdStatus('unfilled');
         onAdStatusChangeRef.current?.('unfilled');
         return;
       }
 
       if (hasVisibleAd) {
+        if (loggedStatusRef.current !== 'filled') {
+          loggedStatusRef.current = 'filled';
+          console.log(
+            `%c[DirectAdSense]%c Slot ${activeSlot} FILLED successfully`,
+            'color: #16a34a; font-weight: bold;',
+            'color: inherit;'
+          );
+        }
         setAdStatus('filled');
         onAdStatusChangeRef.current?.('filled');
       } else {
@@ -145,6 +162,14 @@ export default function DirectAdSense({
       const iframe = currentIns.querySelector('iframe') as HTMLIFrameElement | null;
       const rect = iframe ? iframe.getBoundingClientRect() : null;
       if (status !== 'filled' || !rect || rect.height < 50) {
+        if (loggedStatusRef.current !== 'unfilled') {
+          loggedStatusRef.current = 'unfilled';
+          console.warn(
+            `%c[DirectAdSense]%c Slot ${activeSlot} timeout reached (4.5s, no fill). Switching to GAM fallback...`,
+            'color: #ea580c; font-weight: bold;',
+            'color: inherit;'
+          );
+        }
         setAdStatus('unfilled');
         onAdStatusChangeRef.current?.('unfilled');
       }
