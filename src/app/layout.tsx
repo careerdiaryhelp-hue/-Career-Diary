@@ -62,8 +62,11 @@ export default function RootLayout({ children }) {
           {`
             window.googletag = window.googletag || {cmd: []};
             googletag.cmd.push(function() {
-              googletag.pubads().enableSingleRequest();
-              googletag.pubads().collapseEmptyDivs();
+              if (googletag.setConfig) {
+                googletag.setConfig({ collapseDiv: 'ON_NO_FILL' });
+              } else {
+                googletag.pubads().collapseEmptyDivs();
+              }
               googletag.enableServices();
               console.log('%c[GAM]%c Google Publisher Tag (GPT) initialized in layout', 'color: #8b5cf6; font-weight: bold;', 'color: inherit;');
             });

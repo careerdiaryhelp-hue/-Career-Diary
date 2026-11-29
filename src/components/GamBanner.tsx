@@ -73,8 +73,11 @@ export default function GamBanner({
       try {
         // Enable GPT pubads services if not already enabled
         if (!window.__gamServicesEnabled) {
-          googletag.pubads().enableSingleRequest();
-          googletag.pubads().collapseEmptyDivs();
+          if (googletag.setConfig) {
+            googletag.setConfig({ collapseDiv: 'ON_NO_FILL' });
+          } else {
+            googletag.pubads().collapseEmptyDivs();
+          }
           googletag.enableServices();
           window.__gamServicesEnabled = true;
           console.log(
@@ -133,13 +136,8 @@ export default function GamBanner({
 
           googletag.pubads().addEventListener('slotRenderEnded', listener);
 
-          // Display ad slot
+          // Display ad slot (sends ad request to GAM)
           googletag.display(elementId);
-
-          // In single request / dynamic mode, refresh the new slot to ensure request is dispatched
-          if (window.__gamServicesEnabled) {
-            googletag.pubads().refresh([slot]);
-          }
         }
       } catch (err) {
         console.warn('GAM slot define error:', err);
