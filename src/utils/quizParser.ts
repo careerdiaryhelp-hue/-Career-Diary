@@ -4,6 +4,8 @@ export interface ParsedQuestion {
   subtopic?: string;
   difficulty: 'Easy' | 'Medium' | 'Hard' | string;
   question: string;
+  question_en?: string;
+  question_hi?: string;
   options: {
     A: string;
     B: string;
@@ -11,12 +13,45 @@ export interface ParsedQuestion {
     D: string;
     [key: string]: string;
   };
+  options_en?: { [key: string]: string };
+  options_hi?: { [key: string]: string };
   correct_answer: string;
   solution: string;
+  solution_en?: string;
+  solution_hi?: string;
   image?: string;
   images?: string[];
   explanation_image?: string;
   explanation_images?: string[];
+}
+
+function normalizeQuizOptionsMap(rawOpts: any): { A: string; B: string; C: string; D: string; [key: string]: string } {
+  const opts: { A: string; B: string; C: string; D: string; [key: string]: string } = {
+    A: '',
+    B: '',
+    C: '',
+    D: ''
+  };
+  if (Array.isArray(rawOpts)) {
+    rawOpts.forEach((item: any, oIdx: number) => {
+      if (typeof item === 'string') {
+        const l = ['A', 'B', 'C', 'D'][oIdx] || String(oIdx + 1);
+        opts[l] = item.trim();
+      } else if (item && typeof item === 'object') {
+        let l = String(item.label || item.key || item.opt || ['A', 'B', 'C', 'D'][oIdx] || 'A').trim().toUpperCase();
+        const m = l.match(/^\(?([A-D])\)?\.?$/);
+        if (m) l = m[1];
+        opts[l] = String(item.text ?? item.value ?? item.option ?? '').trim();
+      }
+    });
+  } else if (rawOpts && typeof rawOpts === 'object') {
+    const hasZeroKey = '0' in rawOpts;
+    opts.A = String(rawOpts.A ?? rawOpts.a ?? rawOpts[0] ?? (!hasZeroKey ? rawOpts['1'] : '') ?? '').trim();
+    opts.B = String(rawOpts.B ?? rawOpts.b ?? rawOpts[1] ?? (!hasZeroKey ? rawOpts['2'] : '') ?? '').trim();
+    opts.C = String(rawOpts.C ?? rawOpts.c ?? rawOpts[2] ?? (!hasZeroKey ? rawOpts['3'] : '') ?? '').trim();
+    opts.D = String(rawOpts.D ?? rawOpts.d ?? rawOpts[3] ?? (!hasZeroKey ? rawOpts['4'] : '') ?? '').trim();
+  }
+  return opts;
 }
 
 export interface ParseQuizOptions {
@@ -364,33 +399,9 @@ export function parseQuizJson(
 
   const parsedQuestions: ParsedQuestion[] = rawQuestions.map((q: any, idx: number) => {
     // 1. Parse Options (supports array of [{label, text}] or strings, or object {A, B, C, D})
-    const opts: { A: string; B: string; C: string; D: string; [key: string]: string } = {
-      A: '',
-      B: '',
-      C: '',
-      D: ''
-    };
-
-    const rawOpts = q.options || q.opts || q.choices || q.answers;
-    if (Array.isArray(rawOpts)) {
-      rawOpts.forEach((item: any, oIdx: number) => {
-        if (typeof item === 'string') {
-          const l = ['A', 'B', 'C', 'D'][oIdx] || String(oIdx + 1);
-          opts[l] = item.trim();
-        } else if (item && typeof item === 'object') {
-          let l = String(item.label || item.key || item.opt || ['A', 'B', 'C', 'D'][oIdx] || 'A').trim().toUpperCase();
-          const m = l.match(/^\(?([A-D])\)?\.?$/);
-          if (m) l = m[1];
-          opts[l] = String(item.text ?? item.value ?? item.option ?? '').trim();
-        }
-      });
-    } else if (rawOpts && typeof rawOpts === 'object') {
-      const hasZeroKey = '0' in rawOpts;
-      opts.A = String(rawOpts.A ?? rawOpts.a ?? rawOpts[0] ?? (!hasZeroKey ? rawOpts['1'] : '') ?? '').trim();
-      opts.B = String(rawOpts.B ?? rawOpts.b ?? rawOpts[1] ?? (!hasZeroKey ? rawOpts['2'] : '') ?? '').trim();
-      opts.C = String(rawOpts.C ?? rawOpts.c ?? rawOpts[2] ?? (!hasZeroKey ? rawOpts['3'] : '') ?? '').trim();
-      opts.D = String(rawOpts.D ?? rawOpts.d ?? rawOpts[3] ?? (!hasZeroKey ? rawOpts['4'] : '') ?? '').trim();
-    }
+    const opts = normalizeQuizOptionsMap(q.options || q.opts || q.choices || q.answers);
+    const rawOptsEn = q.options_en || q.optionsEn;
+    const rawOptsHi = q.options_hi || q.optionsHi;
 
     // 2. Determine Correct Answer (Single uppercase letter A, B, C, D)
     const rawAnsVal = q.correct ?? q.correct_option ?? q.correctOption ?? q.correct_answer ?? q.answer ?? q.ans ?? q.ans_key;
@@ -434,16 +445,28 @@ export function parseQuizJson(
 
     const topic = detectTopic(q, idx, totalQ, mode, options?.defaultTopic);
 
+    const qEn = String(q.question_en || q.questionEn || '').trim();
+    const qHi = String(q.question_hi || q.questionHi || '').trim();
+    const sEn = String(q.solution_en || q.explanation_en || q.solutionEn || q.explanationEn || '').trim();
+    const sHi = String(q.solution_hi || q.explanation_hi || q.solutionHi || q.explanationHi || '').trim();
+
     const questionItem: ParsedQuestion = {
       id: String(q.id !== undefined && q.id !== null && String(q.id).trim() !== '' ? q.id : idx + 1),
       topic,
       subtopic: q.subtopic || q.section_en || q.section || '',
       difficulty: q.difficulty || getDefaultDifficulty(idx),
-      question: String(q.question || q.q || q.title || q.text || '').trim(),
+      question: String(q.question || q.q || q.title || q.text || qHi || qEn || '').trim(),
       options: opts,
       correct_answer: correct,
       solution: sol
     };
+
+    if (qEn) questionItem.question_en = qEn;
+    if (qHi) questionItem.question_hi = qHi;
+    if (rawOptsEn) questionItem.options_en = normalizeQuizOptionsMap(rawOptsEn);
+    if (rawOptsHi) questionItem.options_hi = normalizeQuizOptionsMap(rawOptsHi);
+    if (sEn) questionItem.solution_en = sEn;
+    if (sHi) questionItem.solution_hi = sHi;
 
     if (matchedQImgs.length > 0) {
       questionItem.image = matchedQImgs[0];

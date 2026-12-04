@@ -8,6 +8,8 @@ export interface Question {
   subtopic?: string;
   difficulty: 'Easy' | 'Medium' | 'Hard' | string;
   question: string;
+  question_en?: string;
+  question_hi?: string;
   options: {
     A: string;
     B: string;
@@ -15,8 +17,12 @@ export interface Question {
     D: string;
     [key: string]: string;
   };
+  options_en?: { [key: string]: string };
+  options_hi?: { [key: string]: string };
   correct_answer: string;
   solution: string;
+  solution_en?: string;
+  solution_hi?: string;
   image?: string;
   images?: string[];
   explanation_image?: string;

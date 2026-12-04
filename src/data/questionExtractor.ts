@@ -1,6 +1,8 @@
 export interface CAQuestion {
   id: number | string;
   question: string;
+  question_en?: string;
+  question_hi?: string;
   options: {
     A: string;
     B: string;
@@ -8,8 +10,12 @@ export interface CAQuestion {
     D: string;
     [key: string]: string;
   };
+  options_en?: { [key: string]: string };
+  options_hi?: { [key: string]: string };
   correct_answer: 'A' | 'B' | 'C' | 'D' | string;
   solution: string;
+  solution_en?: string;
+  solution_hi?: string;
   image?: string;
   images?: string[];
   explanation_image?: string;
@@ -120,7 +126,7 @@ export function extractQuestionsFromContent(content: string): CAQuestion[] {
         const jsonQuestions: CAQuestion[] = [];
         rawArr.forEach((item: any, idx: number) => {
           if (!item || typeof item !== 'object') return;
-          const qText = String(item.question || item.q || item.title || item.text || '').trim();
+          const qText = String(item.question || item.q || item.title || item.text || item.question_hi || item.question_en || '').trim();
           if (!qText) return;
 
           const opts: { A: string; B: string; C: string; D: string; [key: string]: string } = {
@@ -188,6 +194,16 @@ export function extractQuestionsFromContent(content: string): CAQuestion[] {
             difficulty: item.difficulty || ((idx % 10 === 4 || idx % 10 === 9) ? 'Hard' : (idx % 2 === 0 ? 'Easy' : 'Medium')),
             topic: item.topic || item.subject || item.section_en || item.section || 'General Studies',
           };
+          if (item.question_en || item.questionEn) qObj.question_en = String(item.question_en || item.questionEn).trim();
+          if (item.question_hi || item.questionHi) qObj.question_hi = String(item.question_hi || item.questionHi).trim();
+          if (item.options_en || item.optionsEn) qObj.options_en = item.options_en || item.optionsEn;
+          if (item.options_hi || item.optionsHi) qObj.options_hi = item.options_hi || item.optionsHi;
+          if (item.solution_en || item.explanation_en || item.solutionEn || item.explanationEn) {
+            qObj.solution_en = String(item.solution_en || item.explanation_en || item.solutionEn || item.explanationEn).trim();
+          }
+          if (item.solution_hi || item.explanation_hi || item.solutionHi || item.explanationHi) {
+            qObj.solution_hi = String(item.solution_hi || item.explanation_hi || item.solutionHi || item.explanationHi).trim();
+          }
           if (item.subtopic) qObj.subtopic = String(item.subtopic);
           if (qImages.length > 0) {
             qObj.image = qImages[0];

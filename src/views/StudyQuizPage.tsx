@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import Header from '../components/Header';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
@@ -8,6 +8,12 @@ import { DisplayAd, Dis2Ad, Ds3Ad } from '../components/AdSenseBanner';
 import { QuizSet, Question, getAllQuizSets, getQuizSetBySlug, getQuizSetByExamAndSet } from '../data/quizRegistry';
 import { subscribeToTestSeries, fetchTestSeriesOnce, fetchTestSeriesBySlug } from '../firebase';
 import { extractQuestionsFromContent } from '../data/questionExtractor';
+import {
+  QuizLanguage,
+  resolveBilingualText,
+  loadQuizTranslationCache,
+  saveQuizTranslationCache
+} from '../utils/bilingualQuiz';
 import {
   BookOpen,
   HelpCircle,
@@ -20,6 +26,8 @@ import {
   Search,
   ChevronRight,
   ChevronLeft,
+  ChevronDown,
+  ChevronUp,
   RotateCcw,
   Flag,
   ArrowRight,
@@ -32,6 +40,7 @@ import {
   Sparkles,
   BarChart3,
   Layers,
+  Languages,
   X
 } from 'lucide-react';
 
@@ -39,6 +48,51 @@ interface StudyQuizPageProps {
   initialSlug?: string;
   initialMode?: 'hub' | 'study' | 'test';
   initialSet?: any;
+}
+
+type ResultReviewTab = 'attempted' | 'incorrect' | 'correct' | 'skipped' | 'all';
+
+interface ReviewedQuestionItem {
+  question: Question;
+  qNumber: number;
+  userAns: string;
+  correctAns: string;
+  status: 'correct' | 'incorrect' | 'skipped';
+}
+
+function VisibleQuestionTranslator({
+  question,
+  quizLanguage,
+  includeSolution,
+  onNeedTranslation
+}: {
+  question: Question;
+  quizLanguage: QuizLanguage;
+  includeSolution: boolean;
+  onNeedTranslation: (q: Question, includeSol: boolean) => void;
+}) {
+  const ref = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      onNeedTranslation(question, includeSolution);
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          onNeedTranslation(question, includeSolution);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: '300px' }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [question, quizLanguage, includeSolution, onNeedTranslation]);
+
+  return <span ref={ref} aria-hidden="true" style={{ display: 'block', height: 0, width: 0 }} />;
 }
 
 function renderOptionContent(text: string) {
@@ -99,7 +153,7 @@ function normalizeToQuizSet(item: any): QuizSet {
   // 1. Prefer structured questions array if present
   if (Array.isArray(item.questions) && item.questions.length > 0) {
     parsedQuestions = item.questions.map((q: any, idx: number) => {
-      let normOptions: { [key: string]: string } = { A: '', B: '', C: '', D: '' };
+      let normOptions: Question['options'] = { A: '', B: '', C: '', D: '' };
       if (Array.isArray(q.options)) {
         q.options.forEach((opt: any) => {
           if (opt && opt.label) {
@@ -135,7 +189,7 @@ function normalizeToQuizSet(item: any): QuizSet {
       const normSImg = normalizeQuizImageUrl(rawExpImg, item);
       const normSImgs = rawExpImgs.map((u: string) => normalizeQuizImageUrl(u, item)).filter(Boolean);
 
-      return {
+      const qItem: Question = {
         id: String(q.id || idx + 1),
         topic: q.topic || q.section_en || q.section || 'General Studies',
         subtopic: q.subtopic || '',
@@ -149,6 +203,17 @@ function normalizeToQuizSet(item: any): QuizSet {
         explanation_image: normSImg || (normSImgs[0] || ''),
         explanation_images: normSImgs
       };
+      if (q.question_en || q.questionEn) qItem.question_en = String(q.question_en || q.questionEn);
+      if (q.question_hi || q.questionHi) qItem.question_hi = String(q.question_hi || q.questionHi);
+      if (q.options_en || q.optionsEn) qItem.options_en = q.options_en || q.optionsEn;
+      if (q.options_hi || q.optionsHi) qItem.options_hi = q.options_hi || q.optionsHi;
+      if (q.solution_en || q.explanation_en || q.solutionEn || q.explanationEn) {
+        qItem.solution_en = String(q.solution_en || q.explanation_en || q.solutionEn || q.explanationEn);
+      }
+      if (q.solution_hi || q.explanation_hi || q.solutionHi || q.explanationHi) {
+        qItem.solution_hi = String(q.solution_hi || q.explanation_hi || q.solutionHi || q.explanationHi);
+      }
+      return qItem;
     });
   }
 
@@ -156,22 +221,31 @@ function normalizeToQuizSet(item: any): QuizSet {
   if (parsedQuestions.length === 0 && item.content) {
     const raw = extractQuestionsFromContent(item.content);
     if (raw && raw.length > 0) {
-      parsedQuestions = raw.map((q, idx) => ({
-        id: String(q.id || idx + 1),
-        topic: q.topic || 'General Studies',
-        subtopic: '',
-        difficulty: q.difficulty || getDefaultDifficulty(idx),
-        question: q.question,
-        options: {
-          A: q.options?.A || '',
-          B: q.options?.B || '',
-          C: q.options?.C || '',
-          D: q.options?.D || ''
-        },
-        correct_answer: q.correct_answer,
-        solution: q.solution || '',
-        image: q.image || ''
-      }));
+      parsedQuestions = raw.map((q, idx) => {
+        const qItem: Question = {
+          id: String(q.id || idx + 1),
+          topic: q.topic || 'General Studies',
+          subtopic: '',
+          difficulty: q.difficulty || getDefaultDifficulty(idx),
+          question: q.question,
+          options: {
+            A: q.options?.A || '',
+            B: q.options?.B || '',
+            C: q.options?.C || '',
+            D: q.options?.D || ''
+          },
+          correct_answer: q.correct_answer,
+          solution: q.solution || '',
+          image: q.image || ''
+        };
+        if (q.question_en) qItem.question_en = q.question_en;
+        if (q.question_hi) qItem.question_hi = q.question_hi;
+        if (q.options_en) qItem.options_en = q.options_en;
+        if (q.options_hi) qItem.options_hi = q.options_hi;
+        if (q.solution_en) qItem.solution_en = q.solution_en;
+        if (q.solution_hi) qItem.solution_hi = q.solution_hi;
+        return qItem;
+      });
     }
   }
 
@@ -249,6 +323,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
   const [userSelectedOptions, setUserSelectedOptions] = useState<{ [qId: string]: string }>({});
   const [bookmarkedQuestions, setBookmarkedQuestions] = useState<string[]>([]);
   const [showOnlyBookmarked, setShowOnlyBookmarked] = useState<boolean>(false);
+  const [studyStatusFilter, setStudyStatusFilter] = useState<'all' | 'correct' | 'incorrect' | 'skipped'>('all');
 
   // ───────── TEST MODE STATE ─────────
   const [testTimeRemaining, setTestTimeRemaining] = useState<number>(() => (selectedSet?.durationMinutes || 135) * 60);
@@ -261,7 +336,173 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState<boolean>(false);
   const [isResultReadyModalOpen, setIsResultReadyModalOpen] = useState<boolean>(false);
   const [showPaletteMobile, setShowPaletteMobile] = useState<boolean>(false);
+  const [hasSubmittedTest, setHasSubmittedTest] = useState<boolean>(false);
+  const [resultReviewTab, setResultReviewTab] = useState<ResultReviewTab | null>(null);
+  const [resultSubjectFilter, setResultSubjectFilter] = useState<string>('All');
+  const [wrongGroupOpen, setWrongGroupOpen] = useState<boolean>(true);
+  const [correctGroupOpen, setCorrectGroupOpen] = useState<boolean>(true);
+  const [quizLanguage, setQuizLanguage] = useState<QuizLanguage>('both');
+  const [translatedTexts, setTranslatedTexts] = useState<Record<string, string>>({});
+  const [translationWarning, setTranslationWarning] = useState<string>('');
+  const [isTranslating, setIsTranslating] = useState<boolean>(false);
+  const translatedTextsRef = useRef<Record<string, string>>({});
+  const pendingTranslationQueueRef = useRef<{ text: string; targetLang: 'en' | 'hi' }[]>([]);
+  const inFlightTranslationKeysRef = useRef<Set<string>>(new Set());
+  const translationFlushTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const resultReviewRef = useRef<HTMLDivElement | null>(null);
+  const resultTabRefs = useRef<{ [key in ResultReviewTab]?: HTMLButtonElement | null }>({});
   const timerRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Restore saved quiz language & cached translations asynchronously
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled || typeof window === 'undefined') return;
+      try {
+        const savedLang = localStorage.getItem('careerdiary_quiz_lang');
+        if (savedLang === 'both' || savedLang === 'hi' || savedLang === 'en') {
+          setQuizLanguage(savedLang);
+        }
+      } catch (_) {}
+      const cached = loadQuizTranslationCache();
+      if (Object.keys(cached).length > 0) {
+        translatedTextsRef.current = { ...cached, ...translatedTextsRef.current };
+        setTranslatedTexts(prev => ({ ...cached, ...prev }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const changeQuizLanguage = (lang: QuizLanguage) => {
+    setQuizLanguage(lang);
+    setTranslationWarning('');
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('careerdiary_quiz_lang', lang);
+      } catch (_) {}
+    }
+  };
+
+  const flushTranslationQueue = useCallback(async () => {
+    const queue = pendingTranslationQueueRef.current;
+    if (queue.length === 0) return;
+
+    const batchByLang: { en: string[]; hi: string[] } = { en: [], hi: [] };
+    const seen = new Set<string>();
+    const remaining: { text: string; targetLang: 'en' | 'hi' }[] = [];
+
+    for (const item of queue) {
+      const key = `${item.targetLang}:${item.text}`;
+      if (translatedTextsRef.current[key] || seen.has(key)) continue;
+      seen.add(key);
+      if (batchByLang[item.targetLang].length < 16) {
+        batchByLang[item.targetLang].push(item.text);
+        inFlightTranslationKeysRef.current.add(key);
+      } else {
+        remaining.push(item);
+      }
+    }
+
+    pendingTranslationQueueRef.current = remaining;
+    if (remaining.length > 0) {
+      translationFlushTimerRef.current = setTimeout(() => {
+        flushTranslationQueue();
+      }, 150);
+    }
+
+    const targets: ('en' | 'hi')[] = (['en', 'hi'] as const).filter(l => batchByLang[l].length > 0);
+    if (targets.length === 0) return;
+
+    setIsTranslating(true);
+    try {
+      for (const targetLang of targets) {
+        const texts = batchByLang[targetLang];
+        try {
+          const res = await fetch('/api/translate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ texts, targetLang })
+          });
+          if (!res.ok) {
+            setTranslationWarning('अनुवाद सेवा अस्थायी रूप से व्यस्त है — मूल भाषा दिखाई जा रही है।');
+            continue;
+          }
+          const data: any = await res.json();
+          const translations: string[] = Array.isArray(data?.translations) ? data.translations : [];
+          const updates: Record<string, string> = {};
+          texts.forEach((orig, idx) => {
+            const tr = translations[idx];
+            if (tr && tr.trim() && tr.trim() !== orig.trim()) {
+              updates[`${targetLang}:${orig}`] = tr.trim();
+            }
+          });
+          if (Object.keys(updates).length > 0) {
+            const merged = { ...translatedTextsRef.current, ...updates };
+            translatedTextsRef.current = merged;
+            setTranslatedTexts(merged);
+            saveQuizTranslationCache(merged);
+          }
+          if (data?.fallbackCount > 0) {
+            setTranslationWarning('कुछ वाक्यों का अनुवाद अस्थायी रूप से उपलब्ध नहीं हो सका — मूल भाषा दिखाई जा रही है।');
+          }
+        } catch (_) {
+          setTranslationWarning('अनुवाद लोड करने में समस्या आई — मूल भाषा दिखाई जा रही है।');
+        } finally {
+          texts.forEach(orig => inFlightTranslationKeysRef.current.delete(`${targetLang}:${orig}`));
+        }
+      }
+    } finally {
+      if (inFlightTranslationKeysRef.current.size === 0 && pendingTranslationQueueRef.current.length === 0) {
+        setIsTranslating(false);
+      }
+    }
+  }, []);
+
+  const queueQuestionTranslation = useCallback(
+    (q: Question | undefined, includeSolution: boolean) => {
+      if (!q) return;
+      const fields: { raw: string; hi?: string; en?: string }[] = [
+        { raw: q.question, hi: q.question_hi, en: q.question_en },
+        ...Object.entries(q.options || {}).map(([k, val]) => ({
+          raw: val,
+          hi: q.options_hi?.[k],
+          en: q.options_en?.[k]
+        }))
+      ];
+      if (includeSolution && q.solution) {
+        fields.push({ raw: q.solution, hi: q.solution_hi, en: q.solution_en });
+      }
+
+      let added = false;
+      for (const f of fields) {
+        const res = resolveBilingualText(f.raw, f.hi, f.en, translatedTextsRef.current);
+        const needed = res.needsTranslationFor;
+        if (!needed) continue;
+        if (quizLanguage !== 'both' && quizLanguage !== needed) continue;
+        const cleanRaw = (f.raw || '').trim();
+        const key = `${needed}:${cleanRaw}`;
+        if (!cleanRaw || translatedTextsRef.current[key] || inFlightTranslationKeysRef.current.has(key)) continue;
+        pendingTranslationQueueRef.current.push({ text: cleanRaw, targetLang: needed });
+        added = true;
+      }
+
+      if (added) {
+        if (translationFlushTimerRef.current) clearTimeout(translationFlushTimerRef.current);
+        translationFlushTimerRef.current = setTimeout(() => {
+          flushTranslationQueue();
+        }, 40);
+      }
+    },
+    [quizLanguage, flushTranslationQueue]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (translationFlushTimerRef.current) clearTimeout(translationFlushTimerRef.current);
+    };
+  }, []);
 
   const mergeDynamicSets = (firestoreItems: any[]) => {
     const dynamicConverted = (firestoreItems || []).map(normalizeToQuizSet);
@@ -387,6 +628,12 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
     setMarkedForReview({});
     setVisitedQuestions({});
     setCurrentQuestionIndex(0);
+    setHasSubmittedTest(false);
+    setResultReviewTab(null);
+    setResultSubjectFilter('All');
+    setWrongGroupOpen(true);
+    setCorrectGroupOpen(true);
+    setStudyStatusFilter('all');
     setIsTestRunning(true);
     setMode('test');
     if (typeof window !== 'undefined') {
@@ -415,6 +662,11 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
   const handleFinalSubmit = () => {
     setIsTestRunning(false);
     setIsSubmitModalOpen(false);
+    setHasSubmittedTest(true);
+    setResultReviewTab(null);
+    setResultSubjectFilter('All');
+    setWrongGroupOpen(true);
+    setCorrectGroupOpen(true);
     setIsResultReadyModalOpen(true);
     if (typeof window !== 'undefined') {
       try {
@@ -505,21 +757,52 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
   };
 
   // ───────── STUDY MODE FILTERING ─────────
+  const questionNumberById = useMemo(() => {
+    const map: { [qId: string]: number } = {};
+    selectedSet.questions.forEach((q, idx) => {
+      if (!(q.id in map)) {
+        map[q.id] = idx + 1;
+      }
+    });
+    return map;
+  }, [selectedSet]);
+
   const filteredStudyQuestions = useMemo(() => {
     return selectedSet.questions.filter(q => {
       if (studyTopic !== 'All' && q.topic !== studyTopic) return false;
       if (studyDifficulty !== 'All' && q.difficulty !== studyDifficulty) return false;
       if (showOnlyBookmarked && !bookmarkedQuestions.includes(q.id)) return false;
+      if (hasSubmittedTest && studyStatusFilter !== 'all') {
+        const rawAns = testAnswers[q.id];
+        const isCorrect = !!rawAns && rawAns.trim().toUpperCase() === (q.correct_answer || '').trim().toUpperCase();
+        if (studyStatusFilter === 'correct' && !isCorrect) return false;
+        if (studyStatusFilter === 'incorrect' && (!rawAns || isCorrect)) return false;
+        if (studyStatusFilter === 'skipped' && !!rawAns) return false;
+      }
       if (studySearch.trim()) {
         const query = studySearch.toLowerCase().trim();
-        const inQ = q.question.toLowerCase().includes(query);
-        const inSol = (q.solution || '').toLowerCase().includes(query);
-        const inOpt = Object.values(q.options).some(o => o.toLowerCase().includes(query));
+        const inQ =
+          q.question.toLowerCase().includes(query) ||
+          (q.question_en || '').toLowerCase().includes(query) ||
+          (q.question_hi || '').toLowerCase().includes(query) ||
+          (translatedTexts[`en:${q.question.trim()}`] || '').toLowerCase().includes(query) ||
+          (translatedTexts[`hi:${q.question.trim()}`] || '').toLowerCase().includes(query);
+        const inSol =
+          (q.solution || '').toLowerCase().includes(query) ||
+          (q.solution_en || '').toLowerCase().includes(query) ||
+          (q.solution_hi || '').toLowerCase().includes(query);
+        const inOpt = Object.entries(q.options).some(([k, o]) =>
+          o.toLowerCase().includes(query) ||
+          (q.options_en?.[k] || '').toLowerCase().includes(query) ||
+          (q.options_hi?.[k] || '').toLowerCase().includes(query) ||
+          (translatedTexts[`en:${o.trim()}`] || '').toLowerCase().includes(query) ||
+          (translatedTexts[`hi:${o.trim()}`] || '').toLowerCase().includes(query)
+        );
         if (!inQ && !inSol && !inOpt) return false;
       }
       return true;
     });
-  }, [selectedSet, studyTopic, studyDifficulty, showOnlyBookmarked, bookmarkedQuestions, studySearch]);
+  }, [selectedSet, studyTopic, studyDifficulty, showOnlyBookmarked, bookmarkedQuestions, studySearch, hasSubmittedTest, studyStatusFilter, testAnswers, translatedTexts]);
 
   const uniqueTopics = useMemo(() => {
     const topics = Array.from(new Set(selectedSet.questions.map(q => q.topic)));
@@ -559,31 +842,54 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
     let incorrect = 0;
     let skipped = 0;
     const topicStats: { [t: string]: { total: number; correct: number; incorrect: number; skipped: number } } = {};
+    const reviewedQuestions: ReviewedQuestionItem[] = [];
+    const correctList: ReviewedQuestionItem[] = [];
+    const incorrectList: ReviewedQuestionItem[] = [];
+    const skippedList: ReviewedQuestionItem[] = [];
 
-    selectedSet.questions.forEach(q => {
+    selectedSet.questions.forEach((q, idx) => {
       if (!topicStats[q.topic]) {
         topicStats[q.topic] = { total: 0, correct: 0, incorrect: 0, skipped: 0 };
       }
       topicStats[q.topic].total += 1;
 
-      const userAns = testAnswers[q.id];
+      const rawUserAns = testAnswers[q.id];
+      const userAns = rawUserAns ? rawUserAns.trim().toUpperCase() : '';
+      const correctAns = (q.correct_answer || '').trim().toUpperCase();
+
+      let status: 'correct' | 'incorrect' | 'skipped' = 'skipped';
       if (!userAns) {
         skipped += 1;
         topicStats[q.topic].skipped += 1;
-      } else if (userAns.trim().toUpperCase() === q.correct_answer.trim().toUpperCase()) {
+        status = 'skipped';
+      } else if (userAns === correctAns) {
         correct += 1;
         topicStats[q.topic].correct += 1;
+        status = 'correct';
       } else {
         incorrect += 1;
         topicStats[q.topic].incorrect += 1;
+        status = 'incorrect';
       }
+
+      const item: ReviewedQuestionItem = {
+        question: q,
+        qNumber: idx + 1,
+        userAns,
+        correctAns,
+        status
+      };
+      reviewedQuestions.push(item);
+      if (status === 'correct') correctList.push(item);
+      else if (status === 'incorrect') incorrectList.push(item);
+      else skippedList.push(item);
     });
 
     const totalQuestions = selectedSet.questions.length;
     const attempted = correct + incorrect;
     const rawScore = (correct * selectedSet.marksPerQuestion) - (incorrect * selectedSet.negativeMarks);
     const score = Math.max(0, rawScore);
-    const percentage = ((score / selectedSet.totalMarks) * 100).toFixed(1);
+    const percentage = selectedSet.totalMarks > 0 ? ((score / selectedSet.totalMarks) * 100).toFixed(1) : '0.0';
     const accuracy = attempted > 0 ? ((correct / attempted) * 100).toFixed(1) : '0';
     const timeSpentSecs = (selectedSet.durationMinutes * 60) - testTimeRemaining;
 
@@ -598,12 +904,501 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
       percentage,
       accuracy,
       timeSpentSecs,
-      topicStats
+      topicStats,
+      reviewedQuestions,
+      correctList,
+      incorrectList,
+      skippedList
     };
   }, [selectedSet, testAnswers, testTimeRemaining]);
 
+  const activeResultTab: ResultReviewTab = resultReviewTab ?? (testResults.attempted > 0 ? 'attempted' : 'all');
+
+  const openResultReview = (tab: ResultReviewTab, subject: string = 'All', scrollToReview: boolean = true) => {
+    setResultReviewTab(tab);
+    setResultSubjectFilter(subject);
+    if (tab === 'attempted') {
+      setWrongGroupOpen(true);
+      setCorrectGroupOpen(true);
+    } else if (tab === 'incorrect') {
+      setWrongGroupOpen(true);
+    } else if (tab === 'correct') {
+      setCorrectGroupOpen(true);
+    }
+    if (scrollToReview && typeof window !== 'undefined' && resultReviewRef.current) {
+      resultReviewRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const scrollToReviewedQuestion = (qNumber: number) => {
+    if (typeof document === 'undefined') return;
+    const el = document.getElementById(`result-q-${qNumber}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const renderLanguageToggle = (compact: boolean = false) => {
+    const langOptions: { id: QuizLanguage; label: string; shortLabel: string }[] = [
+      { id: 'both', label: 'दोनों (HI + EN)', shortLabel: 'दोनों' },
+      { id: 'hi', label: 'हिंदी (Hindi)', shortLabel: 'हिंदी' },
+      { id: 'en', label: 'English', shortLabel: 'English' }
+    ];
+    return (
+      <div
+        className="notranslate"
+        translate="no"
+        role="group"
+        aria-label="Test language selection"
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '3px',
+          backgroundColor: '#f1f5f9',
+          border: '1px solid #cbd5e1',
+          borderRadius: '8px',
+          padding: '3px',
+          flexWrap: 'wrap'
+        }}
+      >
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px',
+            padding: compact ? '0 6px' : '0 8px',
+            fontSize: '0.76rem',
+            fontWeight: 700,
+            color: '#475569'
+          }}
+        >
+          <Languages size={14} color="#2563eb" />
+          {!compact && <span>भाषा:</span>}
+        </span>
+        {langOptions.map(opt => {
+          const active = quizLanguage === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => changeQuizLanguage(opt.id)}
+              style={{
+                padding: compact ? '4px 9px' : '5px 11px',
+                borderRadius: '6px',
+                border: 'none',
+                backgroundColor: active ? '#2563eb' : 'transparent',
+                color: active ? '#ffffff' : '#334155',
+                fontSize: compact ? '0.76rem' : '0.8rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                boxShadow: active ? '0 1px 3px rgba(37, 99, 235, 0.3)' : 'none',
+                transition: 'all 0.15s ease'
+              }}
+            >
+              {compact ? opt.shortLabel : opt.label}
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderLocalizedText = (
+    rawText: string,
+    explicitHi?: string,
+    explicitEn?: string,
+    variant: 'block' | 'option' = 'block'
+  ) => {
+    const res = resolveBilingualText(rawText, explicitHi, explicitEn, translatedTexts);
+    const hasBothDistinct = Boolean(res.hi && res.en && res.hi.trim() !== res.en.trim());
+
+    if (quizLanguage === 'hi') {
+      return (
+        <>
+          <span>{res.hi || res.en || rawText}</span>
+          {res.needsTranslationFor === 'hi' && (
+            <span style={{ display: 'block', fontSize: '0.74rem', color: '#64748b', marginTop: '4px', fontWeight: 500 }}>
+              {isTranslating ? 'हिंदी में अनुवाद हो रहा है...' : ''}
+            </span>
+          )}
+        </>
+      );
+    }
+
+    if (quizLanguage === 'en') {
+      return (
+        <>
+          <span>{res.en || res.hi || rawText}</span>
+          {res.needsTranslationFor === 'en' && (
+            <span style={{ display: 'block', fontSize: '0.74rem', color: '#64748b', marginTop: '4px', fontWeight: 500 }}>
+              {isTranslating ? 'Translating to English...' : ''}
+            </span>
+          )}
+        </>
+      );
+    }
+
+    // quizLanguage === 'both'
+    if (hasBothDistinct) {
+      if (variant === 'option') {
+        return (
+          <span style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+            <span>{res.hi}</span>
+            <span style={{ fontSize: '0.86em', opacity: 0.88, fontWeight: 500, borderTop: '1px dashed #cbd5e1', paddingTop: '2px' }}>
+              {res.en}
+            </span>
+          </span>
+        );
+      }
+      return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div style={{ whiteSpace: 'pre-line' }}>{res.hi}</div>
+          <div
+            style={{
+              whiteSpace: 'pre-line',
+              paddingTop: '8px',
+              borderTop: '1px dashed #cbd5e1',
+              color: '#334155',
+              fontSize: '0.94em',
+              fontWeight: 500
+            }}
+          >
+            <span
+              className="notranslate"
+              translate="no"
+              style={{
+                display: 'inline-block',
+                fontSize: '0.68rem',
+                fontWeight: 800,
+                backgroundColor: '#eff6ff',
+                color: '#1d4ed8',
+                padding: '1px 6px',
+                borderRadius: '4px',
+                marginRight: '6px',
+                verticalAlign: 'middle'
+              }}
+            >
+              EN
+            </span>
+            {res.en}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <>
+        <span>{res.hi || res.en || rawText}</span>
+        {res.needsTranslationFor && isTranslating && (
+          <span style={{ display: 'block', fontSize: '0.74rem', color: '#64748b', marginTop: '4px', fontWeight: 500 }}>
+            {res.needsTranslationFor === 'en' ? 'Loading English translation...' : 'हिंदी अनुवाद लोड हो रहा है...'}
+          </span>
+        )}
+      </>
+    );
+  };
+
+  const renderLocalizedOptionContent = (q: Question, optKey: string, optText: string) => {
+    const trimmed = (optText || '').trim();
+    if (!trimmed && !q.options_en?.[optKey] && !q.options_hi?.[optKey]) {
+      return `विकल्प (${optKey})`;
+    }
+    if (
+      /<img\b/i.test(trimmed) ||
+      /^https?:\/\/.*\.(?:png|jpg|jpeg|gif|webp|svg)(\?.*)?$/i.test(trimmed)
+    ) {
+      return renderOptionContent(optText);
+    }
+    return renderLocalizedText(optText, q.options_hi?.[optKey], q.options_en?.[optKey], 'option');
+  };
+
+  const renderResultQuestionCard = (item: ReviewedQuestionItem) => {
+    const { question: q, qNumber, userAns, correctAns, status } = item;
+    const isCorrect = status === 'correct';
+    const isIncorrect = status === 'incorrect';
+    const borderColor = isCorrect ? '#86efac' : isIncorrect ? '#fca5a5' : '#e2e8f0';
+    const headerBg = isCorrect ? '#f0fdf4' : isIncorrect ? '#fef2f2' : '#f8fafc';
+    const statusBadgeBg = isCorrect ? '#dcfce7' : isIncorrect ? '#fee2e2' : '#f1f5f9';
+    const statusBadgeColor = isCorrect ? '#166534' : isIncorrect ? '#991b1b' : '#475569';
+    const statusBadgeText = isCorrect
+      ? `सही उत्तर (+${selectedSet.marksPerQuestion})`
+      : isIncorrect
+        ? `गलत उत्तर (-${selectedSet.negativeMarks})`
+        : 'छोड़ा गया (Skipped • 0)';
+
+    return (
+      <article
+        key={`${q.id}-${qNumber}`}
+        id={`result-q-${qNumber}`}
+        style={{
+          backgroundColor: '#ffffff',
+          borderRadius: '12px',
+          border: `1.5px solid ${borderColor}`,
+          overflow: 'hidden',
+          boxShadow: '0 2px 6px rgba(15, 23, 42, 0.04)'
+        }}
+      >
+        {/* Question Header Strip */}
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            padding: '12px 16px',
+            backgroundColor: headerBg,
+            borderBottom: `1px solid ${borderColor}`
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span
+              style={{
+                fontSize: '0.8rem',
+                fontWeight: 800,
+                backgroundColor: isCorrect ? '#15803d' : isIncorrect ? '#dc2626' : '#334155',
+                color: '#ffffff',
+                padding: '3px 10px',
+                borderRadius: '6px'
+              }}
+            >
+              Q.{qNumber}
+            </span>
+            <span
+              style={{
+                fontSize: '0.76rem',
+                fontWeight: 700,
+                color: '#1e40af',
+                backgroundColor: '#eff6ff',
+                padding: '3px 9px',
+                borderRadius: '6px',
+                border: '1px solid #dbeafe'
+              }}
+            >
+              {q.topic}{q.subtopic ? ` • ${q.subtopic}` : ''}
+            </span>
+          </div>
+
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              fontSize: '0.78rem',
+              fontWeight: 700,
+              padding: '4px 10px',
+              borderRadius: '20px',
+              backgroundColor: statusBadgeBg,
+              color: statusBadgeColor,
+              border: `1px solid ${borderColor}`
+            }}
+          >
+            {isCorrect ? <CheckCircle2 size={14} /> : isIncorrect ? <XCircle size={14} /> : <AlertCircle size={14} />}
+            {statusBadgeText}
+          </span>
+        </div>
+
+        <div style={{ padding: '16px' }}>
+          <VisibleQuestionTranslator
+            question={q}
+            quizLanguage={quizLanguage}
+            includeSolution={true}
+            onNeedTranslation={queueQuestionTranslation}
+          />
+          {/* Question Text */}
+          <div style={{ fontSize: '0.98rem', fontWeight: 600, lineHeight: 1.6, color: '#0f172a', whiteSpace: 'pre-line', marginBottom: '14px' }}>
+            {renderLocalizedText(q.question, q.question_hi, q.question_en, 'block')}
+          </div>
+
+          {/* Optional Question Images */}
+          {(q.images && q.images.length > 0 ? q.images : (q.image ? [q.image] : [])).map((imgSrc, iIdx) => (
+            <div key={iIdx} style={{ marginBottom: '14px', textAlign: 'center' }}>
+              <img
+                src={imgSrc}
+                alt={`Question ${qNumber} diagram ${iIdx + 1}`}
+                style={{ maxWidth: '100%', maxHeight: '280px', borderRadius: '8px', border: '1px solid #e2e8f0' }}
+                onError={(e) => {
+                  (e.currentTarget as HTMLElement).style.display = 'none';
+                }}
+              />
+            </div>
+          ))}
+
+          {/* Options Grid */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '10px', marginBottom: '14px' }}>
+            {Object.entries(q.options).map(([optKey, optText]) => {
+              const normKey = optKey.trim().toUpperCase();
+              const isUserPick = userAns === normKey;
+              const isRightOpt = correctAns === normKey;
+
+              let optBg = '#f8fafc';
+              let optBorder = '#e2e8f0';
+              let optColor = '#334155';
+              let circleBg = '#e2e8f0';
+              let circleColor = '#475569';
+
+              if (isRightOpt) {
+                optBg = '#f0fdf4';
+                optBorder = '#4ade80';
+                optColor = '#166534';
+                circleBg = '#16a34a';
+                circleColor = '#ffffff';
+              } else if (isUserPick && !isRightOpt) {
+                optBg = '#fef2f2';
+                optBorder = '#f87171';
+                optColor = '#991b1b';
+                circleBg = '#dc2626';
+                circleColor = '#ffffff';
+              }
+
+              return (
+                <div
+                  key={optKey}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: `1.5px solid ${optBorder}`,
+                    backgroundColor: optBg,
+                    color: optColor,
+                    fontSize: '0.88rem',
+                    fontWeight: isRightOpt || isUserPick ? 600 : 500,
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    justifyContent: 'space-between',
+                    gap: '8px'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '9px', flex: 1 }}>
+                    <span
+                      className="notranslate"
+                      translate="no"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: '22px',
+                        height: '22px',
+                        borderRadius: '50%',
+                        backgroundColor: circleBg,
+                        color: circleColor,
+                        fontSize: '0.76rem',
+                        fontWeight: 700,
+                        flexShrink: 0,
+                        marginTop: '1px'
+                      }}
+                    >
+                      {optKey}
+                    </span>
+                    <span style={{ whiteSpace: 'pre-line', lineHeight: 1.45 }}>
+                      {renderLocalizedOptionContent(q, optKey, optText)}
+                    </span>
+                  </div>
+                  {(isRightOpt || isUserPick) && (
+                    <span
+                      style={{
+                        fontSize: '0.7rem',
+                        fontWeight: 700,
+                        whiteSpace: 'nowrap',
+                        padding: '2px 7px',
+                        borderRadius: '10px',
+                        backgroundColor: isRightOpt ? '#dcfce7' : '#fee2e2',
+                        color: isRightOpt ? '#166534' : '#991b1b',
+                        alignSelf: 'center'
+                      }}
+                    >
+                      {isRightOpt && isUserPick ? '✓ आपका सही उत्तर' : isRightOpt ? '✓ सही उत्तर' : '✗ आपका उत्तर'}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Your Answer vs Correct Answer Comparison Bar */}
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '12px',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '10px 12px',
+              borderRadius: '8px',
+              backgroundColor: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              fontSize: '0.84rem',
+              marginBottom: '12px'
+            }}
+          >
+            <div>
+              <span style={{ color: '#64748b', fontWeight: 600 }}>आपका उत्तर (Your Answer): </span>
+              <strong style={{ color: isCorrect ? '#16a34a' : isIncorrect ? '#dc2626' : '#64748b' }}>
+                {userAns ? `विकल्प (${userAns})` : 'छोड़ा गया (Not Attempted)'}
+              </strong>
+            </div>
+            <div>
+              <span style={{ color: '#64748b', fontWeight: 600 }}>सही उत्तर (Correct Answer): </span>
+              <strong style={{ color: '#16a34a' }}>विकल्प ({correctAns})</strong>
+            </div>
+          </div>
+
+          {/* Detailed Solution (Always Open by Default) */}
+          <div
+            style={{
+              backgroundColor: '#f8fafc',
+              borderLeft: `4px solid ${isIncorrect ? '#dc2626' : '#16a34a'}`,
+              borderRadius: '0 8px 8px 0',
+              padding: '12px 14px',
+              fontSize: '0.88rem',
+              lineHeight: 1.6,
+              color: '#1e293b'
+            }}
+          >
+            <div style={{ fontWeight: 700, color: '#0f172a', marginBottom: '4px' }}>
+              💡 विस्तृत व्याख्या एवं समाधान (Detailed Solution):
+            </div>
+            <div style={{ whiteSpace: 'pre-line' }}>
+              {q.solution && q.solution.trim() ? (
+                renderLocalizedText(q.solution, q.solution_hi, q.solution_en, 'block')
+              ) : (
+                <span>
+                  सही उत्तर विकल्प <strong>({correctAns})</strong>
+                  {q.options && q.options[correctAns] ? ` : ${q.options[correctAns]}` : ''} है।
+                </span>
+              )}
+            </div>
+            {(q.explanation_images && q.explanation_images.length > 0 ? q.explanation_images : (q.explanation_image ? [q.explanation_image] : [])).map((imgSrc, iIdx) => (
+              <div key={iIdx} style={{ marginTop: '10px', textAlign: 'center' }}>
+                <img
+                  src={imgSrc}
+                  alt={`Solution diagram for question ${qNumber} ${iIdx + 1}`}
+                  style={{ maxWidth: '100%', maxHeight: '320px', borderRadius: '8px', border: '1px solid #e2e8f0' }}
+                  onError={(e) => {
+                    (e.currentTarget as HTMLElement).style.display = 'none';
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      </article>
+    );
+  };
+
   // Current question in test mode
   const currentTestQuestion = selectedSet.questions[currentQuestionIndex];
+  const nextTestQuestion = selectedSet.questions[currentQuestionIndex + 1];
+
+  // Auto-translate active & next CBT test question when user switches language
+  useEffect(() => {
+    if (mode !== 'test') return;
+    queueQuestionTranslation(currentTestQuestion, false);
+    if (nextTestQuestion) {
+      queueQuestionTranslation(nextTestQuestion, false);
+    }
+  }, [mode, currentTestQuestion, nextTestQuestion, quizLanguage, queueQuestionTranslation]);
 
   return (
     <div className="study-quiz-wrapper" style={{ backgroundColor: '#f8fafc', minHeight: '100vh', color: '#1e293b' }}>
@@ -690,15 +1485,20 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 >
                   {/* Card Top */}
                   <div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', gap: '6px', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', color: '#2563eb', backgroundColor: '#eff6ff', padding: '3px 10px', borderRadius: '20px', letterSpacing: '0.5px' }}>
                         {set.exam}
                       </span>
-                      {set.badge && (
-                        <span style={{ fontSize: '0.72rem', fontWeight: 600, color: '#dc2626', backgroundColor: '#fef2f2', padding: '3px 8px', borderRadius: '6px', border: '1px solid #fecaca' }}>
-                          ★ {set.badge}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#0369a1', backgroundColor: '#f0f9ff', padding: '3px 8px', borderRadius: '6px', border: '1px solid #bae6fd' }}>
+                          🌐 Hindi &amp; English
                         </span>
-                      )}
+                        {set.badge && (
+                          <span style={{ fontSize: '0.72rem', fontWeight: 600, color: '#dc2626', backgroundColor: '#fef2f2', padding: '3px 8px', borderRadius: '6px', border: '1px solid #fecaca' }}>
+                            ★ {set.badge}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <h3 style={{ fontSize: '1.2rem', fontWeight: 700, color: '#1e293b', margin: '0 0 6px 0' }}>
@@ -747,6 +1547,12 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                       href={`${set.urlPath}?mode=study`}
                       onClick={(e) => {
                         e.preventDefault();
+                        if (set.id !== selectedSet?.id) {
+                          setHasSubmittedTest(false);
+                          setStudyStatusFilter('all');
+                          setUserSelectedOptions({});
+                          setRevealedAnswers({});
+                        }
                         setSelectedSet(set);
                         setMode('study');
                         if (typeof window !== 'undefined') {
@@ -837,7 +1643,28 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
               </div>
 
               {/* Mode Toggle Pills */}
-              <div style={{ display: 'inline-flex', background: '#e2e8f0', borderRadius: '8px', padding: '3px', gap: '3px' }}>
+              <div style={{ display: 'inline-flex', background: '#e2e8f0', borderRadius: '8px', padding: '3px', gap: '3px', flexWrap: 'wrap' }}>
+                {hasSubmittedTest && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('result');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    style={{
+                      padding: '6px 14px',
+                      borderRadius: '6px',
+                      border: 'none',
+                      fontWeight: 700,
+                      fontSize: '0.82rem',
+                      backgroundColor: '#059669',
+                      color: '#ffffff',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    📊 Scorecard (परिणाम)
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={startStudy}
@@ -886,6 +1713,15 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
 
             {/* Filters & Search Toolbar */}
             <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', marginBottom: '24px', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }}>
+              {/* Language Switcher Bar */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginBottom: '12px' }}>
+                {renderLanguageToggle(false)}
+                {translationWarning && (
+                  <span style={{ fontSize: '0.78rem', color: '#b45309', fontWeight: 600 }}>
+                    {translationWarning}
+                  </span>
+                )}
+              </div>
               {/* Search input */}
               <div style={{ position: 'relative', marginBottom: '14px' }}>
                 <Search size={18} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
@@ -928,6 +1764,37 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                   </button>
                 ))}
               </div>
+
+              {/* Submitted Test Status Filter in Study Mode */}
+              {hasSubmittedTest && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginBottom: '12px', paddingTop: '10px', borderTop: '1px solid #f1f5f9' }}>
+                  <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#475569' }}>टेस्ट परिणाम (Test Result):</span>
+                  {[
+                    { id: 'all' as const, label: `All (${testResults.totalQuestions})`, bg: '#2563eb' },
+                    { id: 'correct' as const, label: `✅ Correct (${testResults.correct})`, bg: '#16a34a' },
+                    { id: 'incorrect' as const, label: `❌ Wrong (${testResults.incorrect})`, bg: '#dc2626' },
+                    { id: 'skipped' as const, label: `⏭️ Skipped (${testResults.skipped})`, bg: '#475569' },
+                  ].map(item => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setStudyStatusFilter(item.id)}
+                      style={{
+                        padding: '4px 12px',
+                        borderRadius: '20px',
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        border: 'none',
+                        backgroundColor: studyStatusFilter === item.id ? item.bg : '#f1f5f9',
+                        color: studyStatusFilter === item.id ? '#ffffff' : '#334155'
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {/* Difficulty & Quick Toggles */}
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px', fontSize: '0.82rem', paddingTop: '10px', borderTop: '1px solid #f1f5f9' }}>
@@ -1000,6 +1867,9 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 const isAnswerRevealed = !!revealedAnswers[q.id];
                 const selectedOpt = userSelectedOptions[q.id];
                 const isBookmarked = bookmarkedQuestions.includes(q.id);
+                const trueQNum = questionNumberById[q.id] || idx + 1;
+                const rawTestAns = hasSubmittedTest ? testAnswers[q.id] : '';
+                const testIsCorrect = !!rawTestAns && rawTestAns.trim().toUpperCase() === (q.correct_answer || '').trim().toUpperCase();
 
                 return (
                   <React.Fragment key={q.id}>
@@ -1008,17 +1878,39 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                       style={{
                         backgroundColor: '#ffffff',
                         borderRadius: '12px',
-                        border: '1px solid #e2e8f0',
+                        border: hasSubmittedTest
+                          ? `1.5px solid ${!rawTestAns ? '#e2e8f0' : testIsCorrect ? '#86efac' : '#fca5a5'}`
+                          : '1px solid #e2e8f0',
                         padding: '20px',
                         boxShadow: '0 2px 5px rgba(0,0,0,0.03)'
                       }}
                     >
+                    <VisibleQuestionTranslator
+                      question={q}
+                      quizLanguage={quizLanguage}
+                      includeSolution={isAnswerRevealed}
+                      onNeedTranslation={queueQuestionTranslation}
+                    />
                     {/* Question Header */}
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <span style={{ fontSize: '0.78rem', fontWeight: 700, background: '#1e3a8a', color: '#ffffff', padding: '2px 8px', borderRadius: '4px' }}>
-                          Q{idx + 1} ({q.id})
+                          Q{trueQNum} ({q.id})
                         </span>
+                        {hasSubmittedTest && (
+                          <span
+                            style={{
+                              fontSize: '0.74rem',
+                              fontWeight: 700,
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              backgroundColor: !rawTestAns ? '#f1f5f9' : testIsCorrect ? '#dcfce7' : '#fee2e2',
+                              color: !rawTestAns ? '#475569' : testIsCorrect ? '#166534' : '#991b1b'
+                            }}
+                          >
+                            {!rawTestAns ? '⏭️ Skipped' : testIsCorrect ? `✅ Correct (+${selectedSet.marksPerQuestion})` : `❌ Wrong (-${selectedSet.negativeMarks})`}
+                          </span>
+                        )}
                         <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#2563eb', background: '#eff6ff', padding: '2px 8px', borderRadius: '4px' }}>
                           {q.topic} {q.subtopic ? `• ${q.subtopic}` : ''}
                         </span>
@@ -1054,7 +1946,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
 
                     {/* Question Text */}
                     <div style={{ fontSize: '1rem', fontWeight: 600, lineHeight: 1.6, color: '#0f172a', whiteSpace: 'pre-line', marginBottom: '16px' }}>
-                      {q.question}
+                      {renderLocalizedText(q.question, q.question_hi, q.question_en, 'block')}
                     </div>
 
                     {/* Optional Question Images */}
@@ -1121,6 +2013,8 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                             }}
                           >
                             <span
+                              className="notranslate"
+                              translate="no"
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -1138,7 +2032,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                             >
                               {optKey}
                             </span>
-                            <span style={{ flex: 1, whiteSpace: 'pre-line' }}>{renderOptionContent(optText) || `विकल्प (${optKey})`}</span>
+                            <span style={{ flex: 1, whiteSpace: 'pre-line' }}>{renderLocalizedOptionContent(q, optKey, optText)}</span>
                           </div>
                         );
                       })}
@@ -1196,7 +2090,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                         </div>
                         <div style={{ whiteSpace: 'pre-line' }}>
                           {q.solution && q.solution.trim() ? (
-                            q.solution
+                            renderLocalizedText(q.solution, q.solution_hi, q.solution_en, 'block')
                           ) : (
                             <span>
                               सही उत्तर विकल्प <strong>({q.correct_answer})</strong>
@@ -1326,8 +2220,9 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 <span>{formatTime(testTimeRemaining)}</span>
               </div>
 
-              {/* Action Buttons */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {/* Action Buttons & Language Switcher */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                {renderLanguageToggle(true)}
                 <a
                   href={`${selectedSet?.urlPath || `/test-series/${selectedSet?.examSlug || 'bssc-cgl'}/${selectedSet?.setSlug || 'set1'}`}?mode=study`}
                   onClick={(e) => {
@@ -1420,7 +2315,12 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
 
                   {/* Question Text */}
                   <div style={{ fontSize: '1.05rem', fontWeight: 600, lineHeight: 1.65, color: '#0f172a', whiteSpace: 'pre-line', marginBottom: '22px' }}>
-                    {currentTestQuestion.question}
+                    {renderLocalizedText(currentTestQuestion.question, currentTestQuestion.question_hi, currentTestQuestion.question_en, 'block')}
+                    {translationWarning && (
+                      <div style={{ fontSize: '0.76rem', color: '#b45309', marginTop: '6px', fontWeight: 600 }}>
+                        {translationWarning}
+                      </div>
+                    )}
                   </div>
 
                   {/* Optional Question Images */}
@@ -1469,6 +2369,8 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                           }}
                         >
                           <span
+                            className="notranslate"
+                            translate="no"
                             style={{
                               display: 'inline-flex',
                               alignItems: 'center',
@@ -1486,7 +2388,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                             {optKey}
                           </span>
                           <span style={{ fontSize: '0.95rem', color: isSelected ? '#1d4ed8' : '#334155', fontWeight: isSelected ? 600 : 500, lineHeight: 1.5, whiteSpace: 'pre-line' }}>
-                            {renderOptionContent(optText) || `विकल्प (${optKey})`}
+                            {renderLocalizedOptionContent(currentTestQuestion, optKey, optText)}
                           </span>
                         </div>
                       );
@@ -2181,7 +3083,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 मॉक टेस्ट परिणाम (Test Performance Scorecard)
               </h2>
               <p style={{ fontSize: '0.95rem', opacity: 0.9, margin: '0 0 24px 0' }}>
-                {selectedSet.title} • Negative Marking Scheme (-1 / +4)
+                {selectedSet.title} • Negative Marking Scheme (-{selectedSet.negativeMarks} / +{selectedSet.marksPerQuestion})
               </p>
 
               {/* Major Score Circle */}
@@ -2207,24 +3109,84 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 </div>
               </div>
 
-              {/* 4 Quick Stat Pills */}
+              {/* 4 Interactive Quick Stat Cards */}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '12px', maxWidth: '680px', margin: '0 auto' }}>
-                <div style={{ background: 'rgba(255,255,255,0.08)', padding: '12px', borderRadius: '10px' }}>
-                  <div style={{ fontSize: '0.75rem', opacity: 0.8 }}>Attempted</div>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('attempted', 'All')}
+                  aria-pressed={activeResultTab === 'attempted' && resultSubjectFilter === 'All'}
+                  style={{
+                    background: activeResultTab === 'attempted' && resultSubjectFilter === 'All' ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.08)',
+                    padding: '12px',
+                    borderRadius: '10px',
+                    border: activeResultTab === 'attempted' && resultSubjectFilter === 'All' ? '2px solid #fde047' : '1px solid rgba(255,255,255,0.14)',
+                    color: '#ffffff',
+                    cursor: 'pointer',
+                    textAlign: 'center',
+                    transition: 'all 0.15s ease'
+                  }}
+                >
+                  <div style={{ fontSize: '0.75rem', opacity: 0.85 }}>Attempted</div>
                   <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>{testResults.attempted}</div>
-                </div>
-                <div style={{ background: 'rgba(34, 197, 94, 0.2)', padding: '12px', borderRadius: '10px', color: '#86efac' }}>
-                  <div style={{ fontSize: '0.75rem' }}>Correct (+4)</div>
+                  <div style={{ fontSize: '0.68rem', marginTop: '3px', opacity: 0.85 }}>सही + गलत देखें ↓</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('correct', 'All')}
+                  aria-pressed={activeResultTab === 'correct' && resultSubjectFilter === 'All'}
+                  style={{
+                    background: activeResultTab === 'correct' && resultSubjectFilter === 'All' ? 'rgba(34, 197, 94, 0.34)' : 'rgba(34, 197, 94, 0.2)',
+                    padding: '12px',
+                    borderRadius: '10px',
+                    border: activeResultTab === 'correct' && resultSubjectFilter === 'All' ? '2px solid #86efac' : '1px solid rgba(134, 239, 172, 0.3)',
+                    color: '#86efac',
+                    cursor: 'pointer',
+                    textAlign: 'center',
+                    transition: 'all 0.15s ease'
+                  }}
+                >
+                  <div style={{ fontSize: '0.75rem' }}>Correct (+{selectedSet.marksPerQuestion})</div>
                   <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>{testResults.correct}</div>
-                </div>
-                <div style={{ background: 'rgba(239, 68, 68, 0.2)', padding: '12px', borderRadius: '10px', color: '#fca5a5' }}>
-                  <div style={{ fontSize: '0.75rem' }}>Incorrect (-1)</div>
+                  <div style={{ fontSize: '0.68rem', marginTop: '3px', opacity: 0.9 }}>सभी सही देखें ↓</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('incorrect', 'All')}
+                  aria-pressed={activeResultTab === 'incorrect' && resultSubjectFilter === 'All'}
+                  style={{
+                    background: activeResultTab === 'incorrect' && resultSubjectFilter === 'All' ? 'rgba(239, 68, 68, 0.34)' : 'rgba(239, 68, 68, 0.2)',
+                    padding: '12px',
+                    borderRadius: '10px',
+                    border: activeResultTab === 'incorrect' && resultSubjectFilter === 'All' ? '2px solid #fca5a5' : '1px solid rgba(252, 165, 165, 0.3)',
+                    color: '#fca5a5',
+                    cursor: 'pointer',
+                    textAlign: 'center',
+                    transition: 'all 0.15s ease'
+                  }}
+                >
+                  <div style={{ fontSize: '0.75rem' }}>Incorrect (-{selectedSet.negativeMarks})</div>
                   <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>{testResults.incorrect}</div>
-                </div>
-                <div style={{ background: 'rgba(255,255,255,0.08)', padding: '12px', borderRadius: '10px' }}>
-                  <div style={{ fontSize: '0.75rem', opacity: 0.8 }}>Skipped</div>
+                  <div style={{ fontSize: '0.68rem', marginTop: '3px', opacity: 0.9 }}>सभी गलत देखें ↓</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('skipped', 'All')}
+                  aria-pressed={activeResultTab === 'skipped' && resultSubjectFilter === 'All'}
+                  style={{
+                    background: activeResultTab === 'skipped' && resultSubjectFilter === 'All' ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.08)',
+                    padding: '12px',
+                    borderRadius: '10px',
+                    border: activeResultTab === 'skipped' && resultSubjectFilter === 'All' ? '2px solid #cbd5e1' : '1px solid rgba(255,255,255,0.14)',
+                    color: '#ffffff',
+                    cursor: 'pointer',
+                    textAlign: 'center',
+                    transition: 'all 0.15s ease'
+                  }}
+                >
+                  <div style={{ fontSize: '0.75rem', opacity: 0.85 }}>Skipped</div>
                   <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>{testResults.skipped}</div>
-                </div>
+                  <div style={{ fontSize: '0.68rem', marginTop: '3px', opacity: 0.85 }}>छोड़े गए देखें ↓</div>
+                </button>
               </div>
             </div>
 
@@ -2235,14 +3197,17 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
               </h3>
               <div style={{ overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
+                  <caption style={{ textAlign: 'left', fontSize: '0.78rem', color: '#64748b', marginBottom: '8px' }}>
+                    विषयवार प्रश्न देखने के लिए Attempted, Correct या Wrong संख्या पर क्लिक करें।
+                  </caption>
                   <thead>
                     <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0', color: '#475569' }}>
-                      <th style={{ padding: '12px' }}>Subject (विषय)</th>
-                      <th style={{ padding: '12px', textAlign: 'center' }}>Questions</th>
-                      <th style={{ padding: '12px', textAlign: 'center' }}>Attempted</th>
-                      <th style={{ padding: '12px', textAlign: 'center', color: '#16a34a' }}>Correct</th>
-                      <th style={{ padding: '12px', textAlign: 'center', color: '#dc2626' }}>Wrong</th>
-                      <th style={{ padding: '12px', textAlign: 'center' }}>Accuracy</th>
+                      <th scope="col" style={{ padding: '12px' }}>Subject (विषय)</th>
+                      <th scope="col" style={{ padding: '12px', textAlign: 'center' }}>Questions</th>
+                      <th scope="col" style={{ padding: '12px', textAlign: 'center' }}>Attempted</th>
+                      <th scope="col" style={{ padding: '12px', textAlign: 'center', color: '#16a34a' }}>Correct</th>
+                      <th scope="col" style={{ padding: '12px', textAlign: 'center', color: '#dc2626' }}>Wrong</th>
+                      <th scope="col" style={{ padding: '12px', textAlign: 'center' }}>Accuracy</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2251,11 +3216,74 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                       const acc = topicAtt > 0 ? ((stat.correct / topicAtt) * 100).toFixed(0) + '%' : '-';
                       return (
                         <tr key={topic} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                          <td style={{ padding: '12px', fontWeight: 600, color: '#1e293b' }}>{topic}</td>
+                          <th scope="row" style={{ padding: '12px', fontWeight: 600, color: '#1e293b', textAlign: 'left' }}>{topic}</th>
                           <td style={{ padding: '12px', textAlign: 'center' }}>{stat.total}</td>
-                          <td style={{ padding: '12px', textAlign: 'center' }}>{topicAtt}</td>
-                          <td style={{ padding: '12px', textAlign: 'center', fontWeight: 600, color: '#16a34a' }}>{stat.correct}</td>
-                          <td style={{ padding: '12px', textAlign: 'center', fontWeight: 600, color: '#dc2626' }}>{stat.incorrect}</td>
+                          <td style={{ padding: '12px', textAlign: 'center' }}>
+                            {topicAtt > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => openResultReview('attempted', topic)}
+                                aria-label={`View ${topic} attempted questions (${topicAtt})`}
+                                style={{
+                                  padding: '3px 10px',
+                                  borderRadius: '999px',
+                                  border: '1px solid #cbd5e1',
+                                  backgroundColor: '#f8fafc',
+                                  color: '#1e293b',
+                                  fontWeight: 700,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                {topicAtt}
+                              </button>
+                            ) : (
+                              0
+                            )}
+                          </td>
+                          <td style={{ padding: '12px', textAlign: 'center', fontWeight: 600, color: '#16a34a' }}>
+                            {stat.correct > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => openResultReview('correct', topic)}
+                                aria-label={`View ${topic} correct questions (${stat.correct})`}
+                                style={{
+                                  padding: '3px 10px',
+                                  borderRadius: '999px',
+                                  border: '1px solid #86efac',
+                                  backgroundColor: '#f0fdf4',
+                                  color: '#16a34a',
+                                  fontWeight: 700,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                {stat.correct}
+                              </button>
+                            ) : (
+                              0
+                            )}
+                          </td>
+                          <td style={{ padding: '12px', textAlign: 'center', fontWeight: 600, color: '#dc2626' }}>
+                            {stat.incorrect > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => openResultReview('incorrect', topic)}
+                                aria-label={`View ${topic} wrong questions (${stat.incorrect})`}
+                                style={{
+                                  padding: '3px 10px',
+                                  borderRadius: '999px',
+                                  border: '1px solid #fca5a5',
+                                  backgroundColor: '#fef2f2',
+                                  color: '#dc2626',
+                                  fontWeight: 700,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                {stat.incorrect}
+                              </button>
+                            ) : (
+                              0
+                            )}
+                          </td>
                           <td style={{ padding: '12px', textAlign: 'center', fontWeight: 700 }}>{acc}</td>
                         </tr>
                       );
@@ -2266,8 +3294,9 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
             </div>
 
             {/* Action Bar */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'center', marginBottom: '32px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'center', marginBottom: '28px' }}>
               <button
+                type="button"
                 onClick={startTest}
                 style={{
                   display: 'flex',
@@ -2287,7 +3316,15 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 <RotateCcw size={18} /> Retake Test (दोबारा टेस्ट दें)
               </button>
               <button
+                type="button"
                 onClick={() => {
+                  setUserSelectedOptions({ ...testAnswers });
+                  const allRevealed: { [qId: string]: boolean } = {};
+                  selectedSet.questions.forEach(q => {
+                    allRevealed[q.id] = true;
+                  });
+                  setRevealedAnswers(allRevealed);
+                  setStudyStatusFilter('all');
                   setMode('study');
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
@@ -2308,6 +3345,481 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 <BookOpen size={18} /> Detailed Answer Key &amp; Study (सभी प्रश्नों का हल)
               </button>
             </div>
+
+            {/* ─────────── OPEN QUESTION-BY-QUESTION REVIEW (CORRECT & INCORRECT TOGETHER) ─────────── */}
+            {(() => {
+              const subjectFilterMatch = (item: ReviewedQuestionItem) =>
+                resultSubjectFilter === 'All' || item.question.topic === resultSubjectFilter;
+
+              const filteredIncorrect = testResults.incorrectList.filter(subjectFilterMatch);
+              const filteredCorrect = testResults.correctList.filter(subjectFilterMatch);
+              const filteredSkipped = testResults.skippedList.filter(subjectFilterMatch);
+              const filteredAll = testResults.reviewedQuestions.filter(subjectFilterMatch);
+              const filteredAttemptedCount = filteredIncorrect.length + filteredCorrect.length;
+
+              const tabConfigs: { id: ResultReviewTab; label: string; count: number; accent: string }[] = [
+                { id: 'attempted', label: 'सही और गलत एक साथ (Correct & Wrong)', count: filteredAttemptedCount, accent: '#2563eb' },
+                { id: 'incorrect', label: 'केवल गलत (Wrong)', count: filteredIncorrect.length, accent: '#dc2626' },
+                { id: 'correct', label: 'केवल सही (Correct)', count: filteredCorrect.length, accent: '#16a34a' },
+                { id: 'skipped', label: 'छोड़े गए (Skipped)', count: filteredSkipped.length, accent: '#475569' },
+                { id: 'all', label: 'सभी प्रश्न (All)', count: filteredAll.length, accent: '#0f172a' },
+              ];
+
+              const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+                let nextIndex: number | null = null;
+                if (e.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabConfigs.length;
+                else if (e.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + tabConfigs.length) % tabConfigs.length;
+                else if (e.key === 'Home') nextIndex = 0;
+                else if (e.key === 'End') nextIndex = tabConfigs.length - 1;
+                if (nextIndex !== null) {
+                  e.preventDefault();
+                  const nextTab = tabConfigs[nextIndex].id;
+                  openResultReview(nextTab, resultSubjectFilter, false);
+                  resultTabRefs.current[nextTab]?.focus();
+                }
+              };
+
+              return (
+                <section
+                  id="result-question-review"
+                  ref={resultReviewRef}
+                  aria-labelledby="result-review-heading"
+                  style={{
+                    backgroundColor: '#ffffff',
+                    borderRadius: '14px',
+                    border: '1px solid #e2e8f0',
+                    padding: '20px',
+                    marginBottom: '28px',
+                    boxShadow: '0 2px 8px rgba(15, 23, 42, 0.04)'
+                  }}
+                >
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginBottom: '14px' }}>
+                    <div>
+                      <h3 id="result-review-heading" style={{ fontSize: '1.18rem', fontWeight: 800, margin: 0, color: '#0f172a' }}>
+                        प्रश्न-वार समीक्षा: सही व गलत प्रश्न (Correct &amp; Incorrect Questions)
+                      </h3>
+                      <p style={{ margin: '4px 0 0', fontSize: '0.84rem', color: '#64748b' }}>
+                        सबमिट के बाद सभी सही, गलत और छोड़े गए प्रश्नों का विश्लेषण और हल नीचे खुला है।
+                      </p>
+                    </div>
+                    {renderLanguageToggle(true)}
+                  </div>
+                  {translationWarning && (
+                    <div style={{ fontSize: '0.78rem', color: '#b45309', fontWeight: 600, marginBottom: '12px' }}>
+                      {translationWarning}
+                    </div>
+                  )}
+
+                  {/* Quick Question-Number Summary: How Many & Which Questions Were Wrong / Correct */}
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                      gap: '12px',
+                      marginBottom: '16px'
+                    }}
+                  >
+                    {/* Wrong Questions Summary Box */}
+                    <div
+                      style={{
+                        backgroundColor: '#fef2f2',
+                        border: '1px solid #fecaca',
+                        borderRadius: '10px',
+                        padding: '12px 14px'
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '8px' }}>
+                        <span style={{ fontSize: '0.86rem', fontWeight: 700, color: '#991b1b', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <XCircle size={16} /> कुल गलत प्रश्न (Wrong): {filteredIncorrect.length}
+                        </span>
+                        {filteredIncorrect.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => openResultReview('incorrect', resultSubjectFilter, false)}
+                            style={{
+                              background: '#ffffff',
+                              border: '1px solid #fca5a5',
+                              color: '#b91c1c',
+                              fontSize: '0.74rem',
+                              fontWeight: 700,
+                              padding: '3px 9px',
+                              borderRadius: '6px',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            सब एक साथ खोलें
+                          </button>
+                        )}
+                      </div>
+                      {filteredIncorrect.length > 0 ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {filteredIncorrect.map(item => (
+                            <button
+                              key={`chip-wrong-${item.qNumber}`}
+                              type="button"
+                              onClick={() => {
+                                if (activeResultTab !== 'attempted' && activeResultTab !== 'incorrect' && activeResultTab !== 'all') {
+                                  setResultReviewTab('attempted');
+                                }
+                                setWrongGroupOpen(true);
+                                setTimeout(() => scrollToReviewedQuestion(item.qNumber), 50);
+                              }}
+                              style={{
+                                padding: '3px 9px',
+                                borderRadius: '6px',
+                                border: '1px solid #f87171',
+                                backgroundColor: '#ffffff',
+                                color: '#b91c1c',
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Q.{item.qNumber}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '0.8rem', color: '#7f1d1d' }}>कोई भी प्रश्न गलत नहीं हुआ।</div>
+                      )}
+                    </div>
+
+                    {/* Correct Questions Summary Box */}
+                    <div
+                      style={{
+                        backgroundColor: '#f0fdf4',
+                        border: '1px solid #bbf7d0',
+                        borderRadius: '10px',
+                        padding: '12px 14px'
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '8px' }}>
+                        <span style={{ fontSize: '0.86rem', fontWeight: 700, color: '#166534', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <CheckCircle2 size={16} /> कुल सही प्रश्न (Correct): {filteredCorrect.length}
+                        </span>
+                        {filteredCorrect.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => openResultReview('correct', resultSubjectFilter, false)}
+                            style={{
+                              background: '#ffffff',
+                              border: '1px solid #86efac',
+                              color: '#15803d',
+                              fontSize: '0.74rem',
+                              fontWeight: 700,
+                              padding: '3px 9px',
+                              borderRadius: '6px',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            सब एक साथ खोलें
+                          </button>
+                        )}
+                      </div>
+                      {filteredCorrect.length > 0 ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {filteredCorrect.map(item => (
+                            <button
+                              key={`chip-correct-${item.qNumber}`}
+                              type="button"
+                              onClick={() => {
+                                if (activeResultTab !== 'attempted' && activeResultTab !== 'correct' && activeResultTab !== 'all') {
+                                  setResultReviewTab('attempted');
+                                }
+                                setCorrectGroupOpen(true);
+                                setTimeout(() => scrollToReviewedQuestion(item.qNumber), 50);
+                              }}
+                              style={{
+                                padding: '3px 9px',
+                                borderRadius: '6px',
+                                border: '1px solid #4ade80',
+                                backgroundColor: '#ffffff',
+                                color: '#15803d',
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Q.{item.qNumber}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '0.8rem', color: '#14532d' }}>अभी कोई सही प्रश्न नहीं है।</div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Single-Row Scrollable Tablist */}
+                  <div
+                    role="tablist"
+                    aria-label="Filter test questions by result status"
+                    style={{
+                      display: 'flex',
+                      overflowX: 'auto',
+                      gap: '6px',
+                      borderBottom: '2px solid #e2e8f0',
+                      paddingBottom: '2px',
+                      marginBottom: '14px'
+                    }}
+                  >
+                    {tabConfigs.map((tab, tIdx) => {
+                      const isSelected = activeResultTab === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          ref={(el) => {
+                            resultTabRefs.current[tab.id] = el;
+                          }}
+                          id={`result-tab-${tab.id}`}
+                          type="button"
+                          role="tab"
+                          aria-selected={isSelected}
+                          tabIndex={isSelected ? 0 : -1}
+                          onClick={(e) => {
+                            openResultReview(tab.id, resultSubjectFilter, false);
+                            e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                          }}
+                          onKeyDown={(e) => handleTabKeyDown(e, tIdx)}
+                          style={{
+                            flex: 'none',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '7px',
+                            padding: '10px 14px',
+                            border: 'none',
+                            borderBottom: isSelected ? `3px solid ${tab.accent}` : '3px solid transparent',
+                            backgroundColor: isSelected ? '#f8fafc' : 'transparent',
+                            color: isSelected ? tab.accent : '#475569',
+                            fontWeight: 700,
+                            fontSize: '0.85rem',
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                            borderRadius: '8px 8px 0 0'
+                          }}
+                        >
+                          <span>{tab.label}</span>
+                          <span
+                            style={{
+                              padding: '2px 8px',
+                              borderRadius: '999px',
+                              fontSize: '0.75rem',
+                              backgroundColor: isSelected ? tab.accent : '#e2e8f0',
+                              color: isSelected ? '#ffffff' : '#334155'
+                            }}
+                          >
+                            {tab.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Subject Filter Pills */}
+                  {uniqueTopics.length > 2 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginBottom: '18px' }}>
+                      <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>विषय फ़िल्टर (Subject):</span>
+                      {uniqueTopics.map(topic => {
+                        const active = resultSubjectFilter === topic;
+                        return (
+                          <button
+                            key={`res-topic-${topic}`}
+                            type="button"
+                            onClick={() => setResultSubjectFilter(topic)}
+                            aria-pressed={active}
+                            style={{
+                              padding: '4px 11px',
+                              borderRadius: '999px',
+                              border: active ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
+                              backgroundColor: active ? '#eff6ff' : '#ffffff',
+                              color: active ? '#1d4ed8' : '#475569',
+                              fontSize: '0.78rem',
+                              fontWeight: 600,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {topic}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Active Tab Panel */}
+                  <div
+                    role="tabpanel"
+                    aria-labelledby={`result-tab-${activeResultTab}`}
+                    style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}
+                  >
+                    {activeResultTab === 'attempted' && (
+                      <>
+                        {filteredAttemptedCount === 0 ? (
+                          <div style={{ textAlign: 'center', padding: '28px 16px', backgroundColor: '#f8fafc', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                            <p style={{ margin: '0 0 12px', fontSize: '0.94rem', color: '#475569', fontWeight: 600 }}>
+                              {resultSubjectFilter === 'All'
+                                ? 'इस टेस्ट में कोई प्रश्न हल (Attempt) नहीं किया गया है।'
+                                : `${resultSubjectFilter} विषय में कोई प्रश्न हल नहीं किया गया है।`}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => openResultReview('all', resultSubjectFilter, false)}
+                              style={{
+                                padding: '8px 18px',
+                                borderRadius: '8px',
+                                border: 'none',
+                                backgroundColor: '#2563eb',
+                                color: '#ffffff',
+                                fontWeight: 700,
+                                fontSize: '0.86rem',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              सभी प्रश्न व हल देखें (View All Questions)
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            {/* Group 1: All Incorrect Questions Together */}
+                            <div style={{ border: '1.5px solid #fecaca', borderRadius: '12px', overflow: 'hidden' }}>
+                              <h4 style={{ margin: 0 }}>
+                                <button
+                                  type="button"
+                                  aria-expanded={wrongGroupOpen}
+                                  onClick={() => setWrongGroupOpen(prev => !prev)}
+                                  style={{
+                                    width: '100%',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '10px',
+                                    padding: '13px 16px',
+                                    border: 'none',
+                                    backgroundColor: '#fef2f2',
+                                    color: '#991b1b',
+                                    fontSize: '0.98rem',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                    textAlign: 'left'
+                                  }}
+                                >
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                                    <XCircle size={18} />
+                                    गलत हुए प्रश्न — सब एक साथ ({filteredIncorrect.length})
+                                  </span>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.8rem', fontWeight: 700 }}>
+                                    {wrongGroupOpen ? 'Hide' : 'Open All'}
+                                    {wrongGroupOpen ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+                                  </span>
+                                </button>
+                              </h4>
+                              {wrongGroupOpen && (
+                                <div style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '14px', backgroundColor: '#fffafa' }}>
+                                  {filteredIncorrect.length > 0 ? (
+                                    filteredIncorrect.map(renderResultQuestionCard)
+                                  ) : (
+                                    <div style={{ padding: '12px', borderRadius: '8px', backgroundColor: '#f0fdf4', color: '#166534', fontWeight: 600, fontSize: '0.88rem' }}>
+                                      🎉 बढ़िया! कोई भी प्रश्न गलत नहीं हुआ (0 Wrong)।
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Group 2: All Correct Questions Together */}
+                            <div style={{ border: '1.5px solid #bbf7d0', borderRadius: '12px', overflow: 'hidden' }}>
+                              <h4 style={{ margin: 0 }}>
+                                <button
+                                  type="button"
+                                  aria-expanded={correctGroupOpen}
+                                  onClick={() => setCorrectGroupOpen(prev => !prev)}
+                                  style={{
+                                    width: '100%',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '10px',
+                                    padding: '13px 16px',
+                                    border: 'none',
+                                    backgroundColor: '#f0fdf4',
+                                    color: '#166534',
+                                    fontSize: '0.98rem',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                    textAlign: 'left'
+                                  }}
+                                >
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                                    <CheckCircle2 size={18} />
+                                    सही हुए प्रश्न — सब एक साथ ({filteredCorrect.length})
+                                  </span>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.8rem', fontWeight: 700 }}>
+                                    {correctGroupOpen ? 'Hide' : 'Open All'}
+                                    {correctGroupOpen ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+                                  </span>
+                                </button>
+                              </h4>
+                              {correctGroupOpen && (
+                                <div style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '14px', backgroundColor: '#f9fefb' }}>
+                                  {filteredCorrect.length > 0 ? (
+                                    filteredCorrect.map(renderResultQuestionCard)
+                                  ) : (
+                                    <div style={{ padding: '12px', borderRadius: '8px', backgroundColor: '#fef2f2', color: '#991b1b', fontWeight: 600, fontSize: '0.88rem' }}>
+                                      अभी कोई सही उत्तर नहीं है।
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </>
+                    )}
+
+                    {activeResultTab === 'incorrect' && (
+                      filteredIncorrect.length > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                          {filteredIncorrect.map(renderResultQuestionCard)}
+                        </div>
+                      ) : (
+                        <div style={{ textAlign: 'center', padding: '24px', borderRadius: '10px', backgroundColor: '#f0fdf4', color: '#166534', fontWeight: 700 }}>
+                          🎉 बधाई हो! कोई भी प्रश्न गलत नहीं हुआ (0 Incorrect)।
+                        </div>
+                      )
+                    )}
+
+                    {activeResultTab === 'correct' && (
+                      filteredCorrect.length > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                          {filteredCorrect.map(renderResultQuestionCard)}
+                        </div>
+                      ) : (
+                        <div style={{ textAlign: 'center', padding: '24px', borderRadius: '10px', backgroundColor: '#f8fafc', color: '#475569', fontWeight: 600 }}>
+                          इस फ़िल्टर में कोई सही प्रश्न नहीं मिला।
+                        </div>
+                      )
+                    )}
+
+                    {activeResultTab === 'skipped' && (
+                      filteredSkipped.length > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                          {filteredSkipped.map(renderResultQuestionCard)}
+                        </div>
+                      ) : (
+                        <div style={{ textAlign: 'center', padding: '24px', borderRadius: '10px', backgroundColor: '#f0fdf4', color: '#166534', fontWeight: 700 }}>
+                          👏 आपने सभी प्रश्न हल किए हैं (0 Skipped)!
+                        </div>
+                      )
+                    )}
+
+                    {activeResultTab === 'all' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                        {filteredAll.map(renderResultQuestionCard)}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              );
+            })()}
 
             {/* Clean Display Ad in Result View (Dis2) */}
             <div style={{ marginTop: '20px' }}>
