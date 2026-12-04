@@ -3,7 +3,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { usePathname } from 'next/navigation';
 import { canServeAds, isLocalDev } from '../utils/adShield';
-import GamBanner from './GamBanner';
 
 // AdSense Global Switch
 const GLOBAL_DISABLE_ADSENSE = false;
@@ -25,7 +24,6 @@ export default function DirectAdSense({
   priority = false,
   lazy = true,
   compact = false,
-  enableGamFallback = true,
   onAdStatusChange,
 }: any) {
   const pathname = usePathname();
@@ -111,7 +109,7 @@ export default function DirectAdSense({
         if (loggedStatusRef.current !== 'unfilled') {
           loggedStatusRef.current = 'unfilled';
           console.warn(
-            `%c[DirectAdSense]%c Slot ${activeSlot} is UNFILLED. Switching to GAM fallback...`,
+            `%c[DirectAdSense]%c Slot ${activeSlot} is UNFILLED. Collapsing container.`,
             'color: #ea580c; font-weight: bold;',
             'color: inherit;'
           );
@@ -165,7 +163,7 @@ export default function DirectAdSense({
         if (loggedStatusRef.current !== 'unfilled') {
           loggedStatusRef.current = 'unfilled';
           console.warn(
-            `%c[DirectAdSense]%c Slot ${activeSlot} timeout reached (4.5s, no fill). Switching to GAM fallback...`,
+            `%c[DirectAdSense]%c Slot ${activeSlot} timeout reached (4.5s, no fill). Collapsing container.`,
             'color: #ea580c; font-weight: bold;',
             'color: inherit;'
           );
@@ -199,17 +197,6 @@ export default function DirectAdSense({
   const resolvedContainerMinHeight = compact ? 0 : (minHeight || '100px');
 
   if (adStatus === 'unfilled') {
-    if (enableGamFallback) {
-      return (
-        <GamBanner
-          adUnitPath="/23374332010/carrierdiarybanner"
-          sizes={[[320, 50], [320, 100], [300, 250]]}
-          minHeight={resolvedContainerMinHeight ? `${resolvedContainerMinHeight}px` : '50px'}
-          label={showLabel ? 'Advertisement' : null}
-          className={className}
-        />
-      );
-    }
     return null;
   }
 

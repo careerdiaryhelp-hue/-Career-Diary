@@ -52,26 +52,6 @@ export default function RootLayout({ children }) {
           src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-2108299943580613"
           crossOrigin="anonymous"
         />
-        {/* Google Publisher Tag (GPT / GAM) Script */}
-        <script
-          async
-          src="https://securepubads.g.doubleclick.net/tag/js/gpt.js"
-          crossOrigin="anonymous"
-        />
-        <Script id="gam-init" strategy="afterInteractive">
-          {`
-            window.googletag = window.googletag || {cmd: []};
-            googletag.cmd.push(function() {
-              if (googletag.setConfig) {
-                googletag.setConfig({ collapseDiv: 'ON_NO_FILL' });
-              } else {
-                googletag.pubads().collapseEmptyDivs();
-              }
-              googletag.enableServices();
-              console.log('%c[GAM]%c Google Publisher Tag (GPT) initialized in layout', 'color: #8b5cf6; font-weight: bold;', 'color: inherit;');
-            });
-          `}
-        </Script>
         {/* Google Analytics Script */}
         <Script
           async

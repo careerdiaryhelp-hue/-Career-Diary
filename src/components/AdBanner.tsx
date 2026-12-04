@@ -10,14 +10,13 @@ import AdSenseBanner, {
   InArticleAd2022,
   InArticleAd1100,
   InPostAd,
-  InArticleAd,
-  GamBanner
+  InArticleAd
 } from './AdSenseBanner';
 
 /**
  * AdBanner
- * Flexible ad banner component supporting GAM / AdSense fallback, custom slots,
- * full-width responsiveness, minimum heights, and empty callbacks.
+ * Flexible AdSense banner component supporting custom slots,
+ * full-width responsiveness, and minimum heights.
  */
 export default function AdBanner({
   adClient = 'ca-pub-2108299943580613',
@@ -25,10 +24,6 @@ export default function AdBanner({
   adFormat = 'auto',
   fullWidthResponsive = true,
   className = '',
-  fallbackGamAdId = '',
-  adUnitPath = '/23374332010/carrierdiarybanner',
-  onAdEmpty,
-  enableGamFallback = true,
   minHeight = '100px',
   style = {},
   label = 'ADVERTISEMENT'
@@ -43,15 +38,12 @@ export default function AdBanner({
         format={adFormat}
         responsive={fullWidthResponsive ? 'true' : 'false'}
         label={label}
-        enableGamFallback={enableGamFallback}
-        gamAdUnitPath={adUnitPath || '/23374332010/carrierdiarybanner'}
       />
     </div>
   );
 }
 
 export {
-  GamBanner,
   DisplayAd,
   Dis2Ad,
   Ds3Ad,

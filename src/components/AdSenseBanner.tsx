@@ -2,7 +2,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { canServeAds, isLocalDev } from '../utils/adShield';
-import GamBanner from './GamBanner';
 
 export default function AdSenseBanner({
   slot = '7208581106',
@@ -13,10 +12,7 @@ export default function AdSenseBanner({
   style = {},
   insStyle = {},
   minHeight = '250px',
-  label = 'ADVERTISEMENT',
-  enableGamFallback = true,
-  gamAdUnitPath = '/23374332010/carrierdiarybanner',
-  gamSizes = [[320, 50], [320, 100], [300, 250]]
+  label = 'ADVERTISEMENT'
 }: {
   slot?: string;
   format?: string;
@@ -27,9 +23,6 @@ export default function AdSenseBanner({
   insStyle?: React.CSSProperties;
   minHeight?: string;
   label?: string | null;
-  enableGamFallback?: boolean;
-  gamAdUnitPath?: string;
-  gamSizes?: (number[] | [number, number])[];
 }) {
   const pathname = usePathname();
   const isAdmin = pathname ? pathname.startsWith('/admin') : false;
@@ -66,7 +59,7 @@ export default function AdSenseBanner({
         if (loggedStatusRef.current !== 'unfilled') {
           loggedStatusRef.current = 'unfilled';
           console.warn(
-            `%c[AdSense]%c Slot ${slot} is UNFILLED (empty). Switching to GAM fallback...`,
+            `%c[AdSense]%c Slot ${slot} is UNFILLED (empty). Collapsing slot.`,
             'color: #ea580c; font-weight: bold;',
             'color: inherit;'
           );
@@ -92,7 +85,7 @@ export default function AdSenseBanner({
       checkStatus();
     }, 300);
 
-    // 5s safety timeout: if Google completely fails to bid or fill, mark unfilled so GAM fallback can trigger
+    // Generous 12s safety timeout: only if Google completely fails to bid or fill, mark unfilled
     safetyTimer = setTimeout(() => {
       if (!isMounted || !el) return;
       const hasIframe = Boolean(el.querySelector('iframe'));
@@ -101,14 +94,14 @@ export default function AdSenseBanner({
         if (loggedStatusRef.current !== 'unfilled') {
           loggedStatusRef.current = 'unfilled';
           console.warn(
-            `%c[AdSense]%c Slot ${slot} timeout reached (5s, no fill). Switching to GAM fallback...`,
+            `%c[AdSense]%c Slot ${slot} timeout reached (12s, no fill). Collapsing slot.`,
             'color: #ea580c; font-weight: bold;',
             'color: inherit;'
           );
         }
         setAdStatus('unfilled');
       }
-    }, 5000);
+    }, 12000);
 
     let retryCount = 0;
     const tryPush = () => {
@@ -129,7 +122,7 @@ export default function AdSenseBanner({
           if (loggedStatusRef.current !== 'unfilled') {
             loggedStatusRef.current = 'unfilled';
             console.warn(
-              `%c[AdSense]%c Slot ${slot} hidden container (width=0). Switching to GAM fallback...`,
+              `%c[AdSense]%c Slot ${slot} hidden container (width=0). Collapsing slot.`,
               'color: #ea580c; font-weight: bold;',
               'color: inherit;'
             );
@@ -172,17 +165,6 @@ export default function AdSenseBanner({
   const effectiveMinHeight = layout ? 'auto' : minHeight;
 
   if (adStatus === 'unfilled') {
-    if (enableGamFallback) {
-      return (
-        <GamBanner
-          adUnitPath={gamAdUnitPath}
-          sizes={gamSizes}
-          minHeight={effectiveMinHeight}
-          label={label}
-          style={style}
-        />
-      );
-    }
     return null;
   }
 
@@ -438,8 +420,6 @@ export function MultiplexAd1963(props) {
 export function InArticleAd2022(props) {
   return <InArticlePo2022 {...props} />;
 }
-
-export { GamBanner };
 
 
 
