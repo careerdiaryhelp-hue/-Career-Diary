@@ -385,75 +385,75 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
     }
   };
 
+  const isFlushingTranslationRef = useRef<boolean>(false);
+
   const flushTranslationQueue = useCallback(async () => {
-    const queue = pendingTranslationQueueRef.current;
-    if (queue.length === 0) return;
-
-    const batchByLang: { en: string[]; hi: string[] } = { en: [], hi: [] };
-    const seen = new Set<string>();
-    const remaining: { text: string; targetLang: 'en' | 'hi' }[] = [];
-
-    for (const item of queue) {
-      const key = `${item.targetLang}:${item.text}`;
-      if (translatedTextsRef.current[key] || seen.has(key)) continue;
-      seen.add(key);
-      if (batchByLang[item.targetLang].length < 16) {
-        batchByLang[item.targetLang].push(item.text);
-        inFlightTranslationKeysRef.current.add(key);
-      } else {
-        remaining.push(item);
-      }
-    }
-
-    pendingTranslationQueueRef.current = remaining;
-    if (remaining.length > 0) {
-      translationFlushTimerRef.current = setTimeout(() => {
-        flushTranslationQueue();
-      }, 150);
-    }
-
-    const targets: ('en' | 'hi')[] = (['en', 'hi'] as const).filter(l => batchByLang[l].length > 0);
-    if (targets.length === 0) return;
-
+    if (isFlushingTranslationRef.current) return;
+    isFlushingTranslationRef.current = true;
     setIsTranslating(true);
+
     try {
-      for (const targetLang of targets) {
-        const texts = batchByLang[targetLang];
-        try {
-          const res = await fetch('/api/translate', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ texts, targetLang })
-          });
-          if (!res.ok) {
-            setTranslationWarning('अनुवाद सेवा अस्थायी रूप से व्यस्त है — मूल भाषा दिखाई जा रही है।');
-            continue;
+      while (pendingTranslationQueueRef.current.length > 0) {
+        const queue = pendingTranslationQueueRef.current;
+        const batchByLang: { en: string[]; hi: string[] } = { en: [], hi: [] };
+        const seen = new Set<string>();
+        const remaining: { text: string; targetLang: 'en' | 'hi' }[] = [];
+
+        for (const item of queue) {
+          const key = `${item.targetLang}:${item.text}`;
+          if (translatedTextsRef.current[key] || seen.has(key)) continue;
+          seen.add(key);
+          if (batchByLang[item.targetLang].length < 16) {
+            batchByLang[item.targetLang].push(item.text);
+            inFlightTranslationKeysRef.current.add(key);
+          } else {
+            remaining.push(item);
           }
-          const data: any = await res.json();
-          const translations: string[] = Array.isArray(data?.translations) ? data.translations : [];
-          const updates: Record<string, string> = {};
-          texts.forEach((orig, idx) => {
-            const tr = translations[idx];
-            if (tr && tr.trim() && tr.trim() !== orig.trim()) {
-              updates[`${targetLang}:${orig}`] = tr.trim();
+        }
+
+        pendingTranslationQueueRef.current = remaining;
+        const targets: ('en' | 'hi')[] = (['en', 'hi'] as const).filter(l => batchByLang[l].length > 0);
+        if (targets.length === 0) break;
+
+        for (const targetLang of targets) {
+          const texts = batchByLang[targetLang];
+          try {
+            const res = await fetch('/api/translate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ texts, targetLang })
+            });
+            if (!res.ok) {
+              setTranslationWarning('अनुवाद सेवा अस्थायी रूप से व्यस्त है — मूल भाषा दिखाई जा रही है।');
+              continue;
             }
-          });
-          if (Object.keys(updates).length > 0) {
-            const merged = { ...translatedTextsRef.current, ...updates };
-            translatedTextsRef.current = merged;
-            setTranslatedTexts(merged);
-            saveQuizTranslationCache(merged);
+            const data: any = await res.json();
+            const translations: string[] = Array.isArray(data?.translations) ? data.translations : [];
+            const updates: Record<string, string> = {};
+            texts.forEach((orig, idx) => {
+              const tr = translations[idx];
+              if (tr && tr.trim() && tr.trim() !== orig.trim()) {
+                updates[`${targetLang}:${orig}`] = tr.trim();
+              }
+            });
+            if (Object.keys(updates).length > 0) {
+              const merged = { ...translatedTextsRef.current, ...updates };
+              translatedTextsRef.current = merged;
+              setTranslatedTexts(merged);
+              saveQuizTranslationCache(merged);
+            }
+            if (data?.fallbackCount > 0) {
+              setTranslationWarning('कुछ वाक्यों का अनुवाद अस्थायी रूप से उपलब्ध नहीं हो सका — मूल भाषा दिखाई जा रही है।');
+            }
+          } catch (_) {
+            setTranslationWarning('अनुवाद लोड करने में समस्या आई — मूल भाषा दिखाई जा रही है।');
+          } finally {
+            texts.forEach(orig => inFlightTranslationKeysRef.current.delete(`${targetLang}:${orig}`));
           }
-          if (data?.fallbackCount > 0) {
-            setTranslationWarning('कुछ वाक्यों का अनुवाद अस्थायी रूप से उपलब्ध नहीं हो सका — मूल भाषा दिखाई जा रही है।');
-          }
-        } catch (_) {
-          setTranslationWarning('अनुवाद लोड करने में समस्या आई — मूल भाषा दिखाई जा रही है।');
-        } finally {
-          texts.forEach(orig => inFlightTranslationKeysRef.current.delete(`${targetLang}:${orig}`));
         }
       }
     } finally {
+      isFlushingTranslationRef.current = false;
       if (inFlightTranslationKeysRef.current.size === 0 && pendingTranslationQueueRef.current.length === 0) {
         setIsTranslating(false);
       }
