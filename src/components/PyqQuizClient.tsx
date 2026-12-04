@@ -10,6 +10,15 @@ import { CAQuestion } from '../data/currentAffairs50Questions';
 import { extractQuestionsFromContent } from '../data/questionExtractor';
 import { fetchPyqBySlug } from '../firebase';
 import {
+  useQuizBilingual,
+  VisibleQuestionTranslator,
+  QuizLanguageToggle,
+  LocalizedQuizText,
+  renderLocalizedQuizOption,
+  QuizResultReviewSection,
+  QuizResultReviewTab
+} from './QuizBilingualSupport';
+import {
   Clock, CheckCircle2, XCircle, Award, RotateCcw, ArrowRight, ArrowLeft,
   Bookmark, Flag, HelpCircle, Check, Eye, EyeOff, Trophy, AlertTriangle,
   Flame, BookOpen, Share2, MessageCircle, Send, Copy, Calendar, Tag, User, GraduationCap
@@ -160,13 +169,24 @@ export default function PyqQuizClient({
         const ansMatch = rawAns.match(/^\(?([A-D])\)?\.?$/);
         const correctAns = ansMatch ? ansMatch[1] : rawAns;
 
-        return {
+        const qItem: CAQuestion = {
           ...q,
           id: q.id !== undefined && q.id !== null && String(q.id).trim() !== '' ? String(q.id) : String(idx + 1),
           options: normOpts,
           correct_answer: correctAns,
           solution: q.solution || q.explanation || ''
         };
+        if (q.question_en || q.questionEn) qItem.question_en = String(q.question_en || q.questionEn);
+        if (q.question_hi || q.questionHi) qItem.question_hi = String(q.question_hi || q.questionHi);
+        if (q.options_en || q.optionsEn) qItem.options_en = q.options_en || q.optionsEn;
+        if (q.options_hi || q.optionsHi) qItem.options_hi = q.options_hi || q.optionsHi;
+        if (q.solution_en || q.explanation_en || q.solutionEn || q.explanationEn) {
+          qItem.solution_en = String(q.solution_en || q.explanation_en || q.solutionEn || q.explanationEn);
+        }
+        if (q.solution_hi || q.explanation_hi || q.solutionHi || q.explanationHi) {
+          qItem.solution_hi = String(q.solution_hi || q.explanation_hi || q.solutionHi || q.explanationHi);
+        }
+        return qItem;
       });
     }
     if (activePost.content) {
@@ -222,10 +242,24 @@ export default function PyqQuizClient({
   // Study mode states
   const [studyAnswers, setStudyAnswers] = useState<{ [qId: string]: string }>({});
   const [revealedSolutions, setRevealedSolutions] = useState<{ [qId: string]: boolean }>({});
+  const [hasSubmittedTest, setHasSubmittedTest] = useState(false);
+  const [studyStatusFilter, setStudyStatusFilter] = useState<'all' | 'correct' | 'incorrect' | 'skipped'>('all');
 
   // Result states
   const [timeTakenSeconds, setTimeTakenSeconds] = useState(0);
+  const [resultReviewTab, setResultReviewTab] = useState<QuizResultReviewTab | null>(null);
+  const [resultSubjectFilter, setResultSubjectFilter] = useState<string>('All');
+  const resultReviewRef = useRef<HTMLDivElement | null>(null);
   const elapsedRef = useRef(0);
+
+  const {
+    quizLanguage,
+    changeQuizLanguage,
+    translatedTexts,
+    isTranslating,
+    translationWarning,
+    queueQuestionTranslation
+  } = useQuizBilingual();
 
   const effectiveVisitedQuestions = React.useMemo(
     () => (questions[0] ? { [String(questions[0].id)]: true, ...visitedQuestions } : visitedQuestions),
@@ -245,7 +279,22 @@ export default function PyqQuizClient({
   };
 
   const currentQ = questions[currentIdx] || null;
+  const nextQ = questions[currentIdx + 1] || null;
   const currentQId = currentQ ? String(currentQ.id) : '';
+
+  useEffect(() => {
+    if (mode !== 'test' || !currentQ) return;
+    queueQuestionTranslation(currentQ, false);
+    if (nextQ) queueQuestionTranslation(nextQ, false);
+  }, [mode, currentQ, nextQ, quizLanguage, queueQuestionTranslation]);
+
+  const openResultReview = (tab: QuizResultReviewTab, subject: string = 'All') => {
+    setResultReviewTab(tab);
+    setResultSubjectFilter(subject);
+    if (typeof window !== 'undefined' && resultReviewRef.current) {
+      resultReviewRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   // Jump to Question
   const handleJumpToQuestion = (idx: number) => {
@@ -299,6 +348,9 @@ export default function PyqQuizClient({
     setIsTimerRunning(false);
     setTimeTakenSeconds(Math.min(durationSeconds, Math.max(0, elapsedRef.current)));
     setShowSubmitModal(false);
+    setHasSubmittedTest(true);
+    setResultReviewTab(null);
+    setResultSubjectFilter('All');
     setMode('result');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -316,6 +368,9 @@ export default function PyqQuizClient({
         setIsTimerRunning(false);
         setTimeTakenSeconds(durationSeconds);
         setShowSubmitModal(false);
+        setHasSubmittedTest(true);
+        setResultReviewTab(null);
+        setResultSubjectFilter('All');
         setMode('result');
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
@@ -329,6 +384,10 @@ export default function PyqQuizClient({
     setSelectedAnswers({});
     setMarkedForReview({});
     setVisitedQuestions(questions[0] ? { [String(questions[0].id)]: true } : {});
+    setHasSubmittedTest(false);
+    setStudyStatusFilter('all');
+    setResultReviewTab(null);
+    setResultSubjectFilter('All');
     elapsedRef.current = 0;
     setElapsedSeconds(0);
     setIsTimerRunning(true);
@@ -428,7 +487,28 @@ export default function PyqQuizClient({
             </div>
 
             {/* Mode Switcher Tabs */}
-            <div style={{ display: 'flex', gap: '8px', background: 'rgba(0,0,0,0.25)', padding: '5px', borderRadius: '10px' }}>
+            <div style={{ display: 'flex', gap: '8px', background: 'rgba(0,0,0,0.25)', padding: '5px', borderRadius: '10px', flexWrap: 'wrap' }}>
+              {hasSubmittedTest && (
+                <button
+                  type="button"
+                  onClick={() => setMode('result')}
+                  style={{
+                    background: mode === 'result' ? '#ffffff' : 'rgba(255,255,255,0.12)',
+                    color: mode === 'result' ? '#064e3b' : '#ffffff',
+                    border: 'none',
+                    padding: '8px 14px',
+                    borderRadius: '7px',
+                    fontWeight: 800,
+                    fontSize: '0.84rem',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px'
+                  }}
+                >
+                  <Trophy size={15} /> Scorecard
+                </button>
+              )}
               <button
                 onClick={() => setMode('test')}
                 style={{
@@ -502,14 +582,30 @@ export default function PyqQuizClient({
                       </span>
                     )}
                   </div>
-                  <div style={{ fontSize: '0.82rem', color: '#64748b' }}>
-                    Marks: <strong style={{ color: '#16a34a' }}>+{posMarkLabel}</strong> / <strong style={{ color: '#dc2626' }}>-{negMarkLabel}</strong>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <QuizLanguageToggle quizLanguage={quizLanguage} onChange={changeQuizLanguage} compact={true} accentColor="#047857" />
+                    <div style={{ fontSize: '0.82rem', color: '#64748b' }}>
+                      Marks: <strong style={{ color: '#16a34a' }}>+{posMarkLabel}</strong> / <strong style={{ color: '#dc2626' }}>-{negMarkLabel}</strong>
+                    </div>
                   </div>
                 </div>
 
                 {/* Question Statement */}
                 <div style={{ fontSize: '1.12rem', fontWeight: 700, color: '#0f172a', lineHeight: 1.6, marginBottom: '22px', whiteSpace: 'pre-line' }}>
-                  {currentQ.question}
+                  <LocalizedQuizText
+                    rawText={currentQ.question}
+                    explicitHi={currentQ.question_hi}
+                    explicitEn={currentQ.question_en}
+                    quizLanguage={quizLanguage}
+                    translatedTexts={translatedTexts}
+                    isTranslating={isTranslating}
+                    variant="block"
+                  />
+                  {translationWarning && (
+                    <div style={{ fontSize: '0.76rem', color: '#b45309', marginTop: '6px', fontWeight: 600 }}>
+                      {translationWarning}
+                    </div>
+                  )}
                 </div>
 
                 {/* Optional Question Images (Single or Multiple Diagrams) */}
@@ -548,6 +644,8 @@ export default function PyqQuizClient({
                         }}
                       >
                         <div
+                          className="notranslate"
+                          translate="no"
                           style={{
                             width: '32px',
                             height: '32px',
@@ -573,7 +671,7 @@ export default function PyqQuizClient({
                             whiteSpace: 'pre-line'
                           }}
                         >
-                          {renderOptionContent(optVal)}
+                          {renderLocalizedQuizOption(currentQ, optKey, optVal, quizLanguage, translatedTexts, isTranslating, renderOptionContent)}
                         </div>
                       </div>
                     );
@@ -855,27 +953,74 @@ export default function PyqQuizClient({
               <div style={{ fontWeight: 700, color: '#064e3b', fontSize: '0.95rem' }}>
                 💡 Instant Practice Mode: Click any option to test yourself, correct answer and detailed explanation will appear instantly!
               </div>
-              <button
-                onClick={() => setMode('test')}
-                style={{
-                  background: '#047857',
-                  color: '#ffffff',
-                  border: 'none',
-                  padding: '7px 16px',
-                  borderRadius: '6px',
-                  fontWeight: 700,
-                  fontSize: '0.85rem',
-                  cursor: 'pointer'
-                }}
-              >
-                Switch to Timed CBT Test
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <QuizLanguageToggle quizLanguage={quizLanguage} onChange={changeQuizLanguage} compact={true} accentColor="#047857" />
+                <button
+                  onClick={() => setMode('test')}
+                  style={{
+                    background: '#047857',
+                    color: '#ffffff',
+                    border: 'none',
+                    padding: '7px 16px',
+                    borderRadius: '6px',
+                    fontWeight: 700,
+                    fontSize: '0.85rem',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Switch to Timed CBT Test
+                </button>
+              </div>
             </div>
+
+            {translationWarning && (
+              <div style={{ fontSize: '0.8rem', color: '#b45309', fontWeight: 600 }}>
+                {translationWarning}
+              </div>
+            )}
+
+            {hasSubmittedTest && (
+              <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '12px 16px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#475569' }}>टेस्ट परिणाम फ़िल्टर:</span>
+                {[
+                  { id: 'all' as const, label: `All (${totalQuestions})`, bg: '#047857' },
+                  { id: 'correct' as const, label: `✅ Correct (${correctCount})`, bg: '#16a34a' },
+                  { id: 'incorrect' as const, label: `❌ Wrong (${incorrectCount})`, bg: '#dc2626' },
+                  { id: 'skipped' as const, label: `⏭️ Skipped (${Math.max(0, totalQuestions - answeredCount)})`, bg: '#475569' }
+                ].map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setStudyStatusFilter(item.id)}
+                    style={{
+                      padding: '4px 12px',
+                      borderRadius: '20px',
+                      border: 'none',
+                      backgroundColor: studyStatusFilter === item.id ? item.bg : '#f1f5f9',
+                      color: studyStatusFilter === item.id ? '#ffffff' : '#334155',
+                      fontSize: '0.8rem',
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {questions.map((q, idx) => {
               const qKey = String(q.id);
+              const testAns = hasSubmittedTest ? selectedAnswers[qKey] : '';
+              const normCorrect = String(q.correct_answer || '').trim().toUpperCase();
+              const isTestCorrect = Boolean(testAns && testAns.trim().toUpperCase() === normCorrect);
+              if (hasSubmittedTest && studyStatusFilter !== 'all') {
+                if (studyStatusFilter === 'correct' && !isTestCorrect) return null;
+                if (studyStatusFilter === 'incorrect' && (!testAns || isTestCorrect)) return null;
+                if (studyStatusFilter === 'skipped' && Boolean(testAns)) return null;
+              }
               const userAns = studyAnswers[qKey];
-              const isRevealed = revealedSolutions[qKey];
+              const isRevealed = Boolean(revealedSolutions[qKey]);
               const qImgs = getQuestionImages(q);
               const solImgs = getSolutionImages(q);
 
@@ -885,15 +1030,39 @@ export default function PyqQuizClient({
                     style={{
                       background: '#ffffff',
                       borderRadius: '14px',
-                      border: '1.5px solid #cbd5e1',
+                      border: hasSubmittedTest
+                        ? `1.5px solid ${!testAns ? '#cbd5e1' : isTestCorrect ? '#86efac' : '#fca5a5'}`
+                        : '1.5px solid #cbd5e1',
                       padding: '22px 24px',
                       boxShadow: '0 2px 8px rgba(0,0,0,0.03)'
                     }}
                   >
+                    <VisibleQuestionTranslator
+                      question={q}
+                      quizLanguage={quizLanguage}
+                      includeSolution={isRevealed}
+                      onNeedTranslation={queueQuestionTranslation}
+                    />
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-                      <span style={{ background: '#f0fdf4', color: '#047857', fontWeight: 800, fontSize: '0.85rem', padding: '4px 10px', borderRadius: '6px', border: '1px solid #a7f3d0' }}>
-                        Question {idx + 1}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ background: '#f0fdf4', color: '#047857', fontWeight: 800, fontSize: '0.85rem', padding: '4px 10px', borderRadius: '6px', border: '1px solid #a7f3d0' }}>
+                          Question {idx + 1}
+                        </span>
+                        {hasSubmittedTest && (
+                          <span
+                            style={{
+                              fontSize: '0.74rem',
+                              fontWeight: 700,
+                              padding: '3px 9px',
+                              borderRadius: '6px',
+                              backgroundColor: !testAns ? '#f1f5f9' : isTestCorrect ? '#dcfce7' : '#fee2e2',
+                              color: !testAns ? '#475569' : isTestCorrect ? '#166534' : '#991b1b'
+                            }}
+                          >
+                            {!testAns ? '⏭️ Skipped' : isTestCorrect ? `✅ Correct (+${posMarkLabel})` : `❌ Wrong (-${negMarkLabel})`}
+                          </span>
+                        )}
+                      </div>
                       {q.topic && (
                         <span style={{ background: '#f8fafc', color: '#475569', fontSize: '0.78rem', fontWeight: 700, padding: '3px 9px', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
                           {q.topic}
@@ -902,7 +1071,15 @@ export default function PyqQuizClient({
                     </div>
 
                     <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#0f172a', lineHeight: 1.6, marginBottom: '18px', whiteSpace: 'pre-line' }}>
-                      {q.question}
+                      <LocalizedQuizText
+                        rawText={q.question}
+                        explicitHi={q.question_hi}
+                        explicitEn={q.question_en}
+                        quizLanguage={quizLanguage}
+                        translatedTexts={translatedTexts}
+                        isTranslating={isTranslating}
+                        variant="block"
+                      />
                     </div>
 
                     {/* Optional Question Images */}
@@ -957,10 +1134,12 @@ export default function PyqQuizClient({
                               fontWeight: isSelected || (isRevealed && isCorrect) ? 700 : 500
                             }}
                           >
-                            <span style={{ width: '26px', height: '26px', borderRadius: '6px', background: isRevealed && isCorrect ? '#16a34a' : '#f1f5f9', color: isRevealed && isCorrect ? '#ffffff' : '#475569', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.82rem', fontWeight: 800 }}>
+                            <span className="notranslate" translate="no" style={{ width: '26px', height: '26px', borderRadius: '6px', background: isRevealed && isCorrect ? '#16a34a' : '#f1f5f9', color: isRevealed && isCorrect ? '#ffffff' : '#475569', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.82rem', fontWeight: 800 }}>
                               {optKey}
                             </span>
-                            <span style={{ whiteSpace: 'pre-line' }}>{renderOptionContent(optVal)}</span>
+                            <span style={{ whiteSpace: 'pre-line' }}>
+                              {renderLocalizedQuizOption(q, optKey, optVal, quizLanguage, translatedTexts, isTranslating, renderOptionContent)}
+                            </span>
                           </div>
                         );
                       })}
@@ -982,7 +1161,15 @@ export default function PyqQuizClient({
                         </div>
                         <div style={{ color: '#334155', fontSize: '0.92rem', lineHeight: 1.6, whiteSpace: 'pre-line' }}>
                           {q.solution && q.solution.trim() ? (
-                            q.solution
+                            <LocalizedQuizText
+                              rawText={q.solution}
+                              explicitHi={q.solution_hi}
+                              explicitEn={q.solution_en}
+                              quizLanguage={quizLanguage}
+                              translatedTexts={translatedTexts}
+                              isTranslating={isTranslating}
+                              variant="block"
+                            />
                           ) : (
                             <span>
                               सही उत्तर विकल्प <strong>({q.correct_answer})</strong>
@@ -1053,39 +1240,65 @@ export default function PyqQuizClient({
                 Here is your detailed performance report for {activePost.title}:
               </p>
 
-              {/* Stats Grid */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '14px', maxWidth: '800px', margin: '0 auto' }}>
-                <div style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px' }}>
+              {/* Interactive Stats Grid */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '14px', maxWidth: '820px', margin: '0 auto' }}>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('attempted')}
+                  style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1px solid rgba(255,255,255,0.2)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                >
                   <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>TOTAL SCORE</div>
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#fef08a', marginTop: '4px' }}>{score} / {maxScore}</div>
-                </div>
-                <div style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px' }}>
+                  <div style={{ fontSize: '0.68rem', color: '#d1fae5', marginTop: '3px' }}>सही + गलत देखें ↓</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('attempted')}
+                  style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1px solid rgba(255,255,255,0.2)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                >
                   <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>ACCURACY</div>
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#86efac', marginTop: '4px' }}>{percentage}%</div>
-                </div>
-                <div style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px' }}>
-                  <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>CORRECT</div>
+                  <div style={{ fontSize: '0.68rem', color: '#d1fae5', marginTop: '3px' }}>Attempted: {answeredCount} ↓</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('correct')}
+                  style={{ background: 'rgba(34, 197, 94, 0.25)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1.5px solid rgba(134, 239, 172, 0.5)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                >
+                  <div style={{ fontSize: '0.8rem', color: '#d1fae5', fontWeight: 700 }}>CORRECT</div>
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#4ade80', marginTop: '4px' }}>{correctCount}</div>
-                </div>
-                <div style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px' }}>
-                  <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>INCORRECT</div>
+                  <div style={{ fontSize: '0.68rem', color: '#86efac', marginTop: '3px' }}>सभी सही देखें ↓</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('incorrect')}
+                  style={{ background: 'rgba(239, 68, 68, 0.25)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1.5px solid rgba(252, 165, 165, 0.5)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                >
+                  <div style={{ fontSize: '0.8rem', color: '#fee2e2', fontWeight: 700 }}>INCORRECT</div>
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#f87171', marginTop: '4px' }}>{incorrectCount}</div>
-                </div>
-                <div style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px' }}>
-                  <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>TIME TAKEN</div>
-                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#93c5fd', marginTop: '4px' }}>{formatTimer(timeTakenSeconds)}</div>
-                </div>
+                  <div style={{ fontSize: '0.68rem', color: '#fca5a5', marginTop: '3px' }}>सभी गलत देखें ↓</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('skipped')}
+                  style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1px solid rgba(255,255,255,0.2)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                >
+                  <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>SKIPPED</div>
+                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#93c5fd', marginTop: '4px' }}>{Math.max(0, totalQuestions - answeredCount)}</div>
+                  <div style={{ fontSize: '0.68rem', color: '#e2e8f0', marginTop: '3px' }}>Time: {formatTimer(timeTakenSeconds)}</div>
+                </button>
               </div>
 
-              <div style={{ marginTop: '24px' }}>
+              <div style={{ marginTop: '24px', display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'center' }}>
                 <button
+                  type="button"
                   onClick={handleRestartTest}
                   style={{
                     background: '#ffffff',
                     color: '#064e3b',
                     border: 'none',
                     borderRadius: '8px',
-                    padding: '12px 28px',
+                    padding: '12px 26px',
                     fontWeight: 800,
                     fontSize: '0.95rem',
                     cursor: 'pointer',
@@ -1097,135 +1310,63 @@ export default function PyqQuizClient({
                 >
                   <RotateCcw size={16} /> Retake PYQ Mock Test
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStudyAnswers({ ...selectedAnswers });
+                    const allOpen: { [qId: string]: boolean } = {};
+                    questions.forEach(q => {
+                      allOpen[String(q.id)] = true;
+                    });
+                    setRevealedSolutions(allOpen);
+                    setStudyStatusFilter('all');
+                    setMode('study');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.15)',
+                    color: '#ffffff',
+                    border: '1.5px solid rgba(255, 255, 255, 0.45)',
+                    borderRadius: '8px',
+                    padding: '12px 24px',
+                    fontWeight: 800,
+                    fontSize: '0.95rem',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}
+                >
+                  <BookOpen size={16} /> Detailed Answer Key &amp; Study (सभी प्रश्नों का हल)
+                </button>
               </div>
             </div>
 
             {/* In-Between Ad (Dis2) */}
             <Dis2Ad label="ADVERTISEMENT" />
 
-            {/* Question by Question Review */}
-            <div>
-              <h3 style={{ fontSize: '1.3rem', fontWeight: 800, color: '#0f172a', marginBottom: '16px' }}>
-                Detailed Question Solutions & Explanations ({totalQuestions})
-              </h3>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                {questions.map((q, idx) => {
-                  const qKey = String(q.id);
-                  const userAns = selectedAnswers[qKey];
-                  const isCorrect = userAns && userAns.trim().toUpperCase() === String(q.correct_answer || '').trim().toUpperCase();
-                  const isAttempted = Boolean(userAns);
-                  const qImgs = getQuestionImages(q);
-                  const solImgs = getSolutionImages(q);
-
-                  return (
-                    <div
-                      key={qKey}
-                      style={{
-                        background: '#ffffff',
-                        borderRadius: '12px',
-                        border: isCorrect ? '2px solid #86efac' : isAttempted ? '2px solid #fca5a5' : '1px solid #cbd5e1',
-                        padding: '18px 20px',
-                        boxShadow: '0 2px 6px rgba(0,0,0,0.03)'
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
-                        <span style={{ fontWeight: 800, color: '#047857', fontSize: '0.9rem' }}>
-                          Q{idx + 1}. {q.topic ? <span style={{ color: '#64748b', fontSize: '0.8rem', fontWeight: 600 }}>[{q.topic}]</span> : null}
-                        </span>
-                        {isCorrect ? (
-                          <span style={{ background: '#dcfce7', color: '#15803d', fontWeight: 800, fontSize: '0.78rem', padding: '3px 10px', borderRadius: '4px' }}>
-                            ✓ Correct (+{posMarkLabel})
-                          </span>
-                        ) : isAttempted ? (
-                          <span style={{ background: '#fee2e2', color: '#b91c1c', fontWeight: 800, fontSize: '0.78rem', padding: '3px 10px', borderRadius: '4px' }}>
-                            ✗ Incorrect (-{negMarkLabel})
-                          </span>
-                        ) : (
-                          <span style={{ background: '#f1f5f9', color: '#64748b', fontWeight: 700, fontSize: '0.78rem', padding: '3px 10px', borderRadius: '4px' }}>
-                            Not Attempted
-                          </span>
-                        )}
-                      </div>
-
-                      <div style={{ fontSize: '1.05rem', fontWeight: 700, color: '#0f172a', marginBottom: '14px', lineHeight: 1.5, whiteSpace: 'pre-line' }}>
-                        {q.question}
-                      </div>
-
-                      {/* Optional Question Images */}
-                      {qImgs.map((imgSrc, imgIdx) => (
-                        <div key={imgIdx} style={{ marginBottom: '14px', textAlign: 'center' }}>
-                          <img
-                            src={imgSrc}
-                            alt={`Question ${q.id} diagram ${imgIdx + 1}`}
-                            style={{ maxWidth: '100%', maxHeight: '260px', borderRadius: '8px', border: '1px solid #e2e8f0', objectFit: 'contain' }}
-                            onError={(e) => { (e.currentTarget as HTMLElement).style.display = 'none'; }}
-                          />
-                        </div>
-                      ))}
-
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '8px', marginBottom: '14px' }}>
-                        {Object.entries(q.options).map(([optKey, optVal]) => {
-                          if (!optVal) return null;
-                          const isOptionCorrect = String(q.correct_answer || '').trim().toUpperCase() === optKey.trim().toUpperCase();
-                          const isOptionChosen = userAns === optKey;
-
-                          let bg = '#ffffff';
-                          let border = '1px solid #cbd5e1';
-                          let textCol = '#334155';
-
-                          if (isOptionCorrect) {
-                            bg = '#f0fdf4';
-                            border = '2px solid #16a34a';
-                            textCol = '#15803d';
-                          } else if (isOptionChosen && !isOptionCorrect) {
-                            bg = '#fef2f2';
-                            border = '2px solid #dc2626';
-                            textCol = '#b91c1c';
-                          }
-
-                          return (
-                            <div
-                              key={optKey}
-                              style={{
-                                padding: '10px 14px',
-                                borderRadius: '8px',
-                                border,
-                                background: bg,
-                                color: textCol,
-                                fontSize: '0.9rem',
-                                fontWeight: isOptionCorrect || isOptionChosen ? 700 : 500,
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '8px'
-                              }}
-                            >
-                              <span style={{ fontWeight: 800 }}>({optKey})</span>
-                              <span style={{ whiteSpace: 'pre-line' }}>{renderOptionContent(optVal)}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      <div style={{ background: '#f8fafc', padding: '12px 14px', borderRadius: '6px', borderLeft: '4px solid #047857', fontSize: '0.9rem', color: '#1e293b', lineHeight: 1.6, whiteSpace: 'pre-line' }}>
-                        <strong style={{ color: '#064e3b' }}>Detailed Solution:</strong>{' '}
-                        {q.solution && q.solution.trim() ? q.solution : `सही उत्तर विकल्प (${q.correct_answer}) ${q.options?.[q.correct_answer] ? ': ' + q.options[q.correct_answer] : ''} है।`}
-                        {solImgs.map((imgSrc, imgIdx) => (
-                          <div key={imgIdx} style={{ marginTop: '10px', textAlign: 'center' }}>
-                            <img
-                              src={imgSrc}
-                              alt={`Solution diagram ${q.id} (${imgIdx + 1})`}
-                              style={{ maxWidth: '100%', maxHeight: '300px', borderRadius: '8px', border: '1px solid #e2e8f0', objectFit: 'contain' }}
-                              onError={(e) => { (e.currentTarget as HTMLElement).style.display = 'none'; }}
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            {/* Open Correct & Incorrect Review Section */}
+            <QuizResultReviewSection
+              questions={questions}
+              selectedAnswers={selectedAnswers}
+              marksPerQuestion={marksPerQuestion}
+              negativeMarks={negativeMarks}
+              quizLanguage={quizLanguage}
+              onChangeLanguage={changeQuizLanguage}
+              translatedTexts={translatedTexts}
+              isTranslating={isTranslating}
+              translationWarning={translationWarning}
+              onNeedTranslation={queueQuestionTranslation}
+              activeTab={resultReviewTab}
+              onTabChange={tab => setResultReviewTab(tab)}
+              subjectFilter={resultSubjectFilter}
+              onSubjectFilterChange={subj => setResultSubjectFilter(subj)}
+              reviewRef={resultReviewRef}
+              renderMediaOption={renderOptionContent}
+              getQuestionImages={getQuestionImages}
+              getSolutionImages={getSolutionImages}
+              accentColor="#047857"
+            />
           </div>
         )}
 

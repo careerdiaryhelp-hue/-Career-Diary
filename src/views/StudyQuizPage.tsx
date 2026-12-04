@@ -11,6 +11,7 @@ import { extractQuestionsFromContent } from '../data/questionExtractor';
 import {
   QuizLanguage,
   resolveBilingualText,
+  translateTextsSmart,
   loadQuizTranslationCache,
   saveQuizTranslationCache
 } from '../utils/bilingualQuiz';
@@ -418,17 +419,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
         for (const targetLang of targets) {
           const texts = batchByLang[targetLang];
           try {
-            const res = await fetch('/api/translate', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ texts, targetLang })
-            });
-            if (!res.ok) {
-              setTranslationWarning('अनुवाद सेवा अस्थायी रूप से व्यस्त है — मूल भाषा दिखाई जा रही है।');
-              continue;
-            }
-            const data: any = await res.json();
-            const translations: string[] = Array.isArray(data?.translations) ? data.translations : [];
+            const { translations, fallbackCount } = await translateTextsSmart(texts, targetLang);
             const updates: Record<string, string> = {};
             texts.forEach((orig, idx) => {
               const tr = translations[idx];
@@ -442,8 +433,10 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
               setTranslatedTexts(merged);
               saveQuizTranslationCache(merged);
             }
-            if (data?.fallbackCount > 0) {
+            if (fallbackCount > 0) {
               setTranslationWarning('कुछ वाक्यों का अनुवाद अस्थायी रूप से उपलब्ध नहीं हो सका — मूल भाषा दिखाई जा रही है।');
+            } else {
+              setTranslationWarning('');
             }
           } catch (_) {
             setTranslationWarning('अनुवाद लोड करने में समस्या आई — मूल भाषा दिखाई जा रही है।');

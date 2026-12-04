@@ -10,6 +10,15 @@ import { CAQuestion, default50CurrentAffairsQuestions } from '../data/currentAff
 import { extractQuestionsFromContent } from '../data/questionExtractor';
 import { fetchCurrentAffairsBySlug } from '../firebase';
 import {
+  useQuizBilingual,
+  VisibleQuestionTranslator,
+  QuizLanguageToggle,
+  LocalizedQuizText,
+  renderLocalizedQuizOption,
+  QuizResultReviewSection,
+  QuizResultReviewTab
+} from './QuizBilingualSupport';
+import {
   Clock, CheckCircle2, XCircle, Award, RotateCcw, ArrowRight, ArrowLeft,
   Bookmark, Flag, HelpCircle, Check, Eye, EyeOff, Trophy, AlertTriangle,
   Flame, BookOpen, Share2, MessageCircle, Send, Copy, Calendar, Tag, User, Newspaper
@@ -164,13 +173,24 @@ export default function CurrentAffairsQuizClient({
         const ansMatch = rawAns.match(/^\(?([A-D])\)?\.?$/);
         const correctAns = ansMatch ? ansMatch[1] : rawAns;
 
-        return {
+        const qItem: CAQuestion = {
           ...q,
           id: q.id !== undefined && q.id !== null && String(q.id).trim() !== '' ? String(q.id) : String(idx + 1),
           options: normOpts,
           correct_answer: correctAns,
           solution: q.solution || q.explanation || ''
         };
+        if (q.question_en || q.questionEn) qItem.question_en = String(q.question_en || q.questionEn);
+        if (q.question_hi || q.questionHi) qItem.question_hi = String(q.question_hi || q.questionHi);
+        if (q.options_en || q.optionsEn) qItem.options_en = q.options_en || q.optionsEn;
+        if (q.options_hi || q.optionsHi) qItem.options_hi = q.options_hi || q.optionsHi;
+        if (q.solution_en || q.explanation_en || q.solutionEn || q.explanationEn) {
+          qItem.solution_en = String(q.solution_en || q.explanation_en || q.solutionEn || q.explanationEn);
+        }
+        if (q.solution_hi || q.explanation_hi || q.solutionHi || q.explanationHi) {
+          qItem.solution_hi = String(q.solution_hi || q.explanation_hi || q.solutionHi || q.explanationHi);
+        }
+        return qItem;
       });
     }
     if (activePost.content) {
@@ -242,6 +262,20 @@ export default function CurrentAffairsQuizClient({
   // Study mode states
   const [studyAnswers, setStudyAnswers] = useState<{ [qId: string]: string }>({});
   const [studyRevealed, setStudyRevealed] = useState<{ [qId: string]: boolean }>({});
+  const [hasSubmittedTest, setHasSubmittedTest] = useState(false);
+  const [studyStatusFilter, setStudyStatusFilter] = useState<'all' | 'correct' | 'incorrect' | 'skipped'>('all');
+  const [resultReviewTab, setResultReviewTab] = useState<QuizResultReviewTab | null>(null);
+  const [resultSubjectFilter, setResultSubjectFilter] = useState<string>('All');
+  const resultReviewRef = useRef<HTMLDivElement | null>(null);
+
+  const {
+    quizLanguage,
+    changeQuizLanguage,
+    translatedTexts,
+    isTranslating,
+    translationWarning,
+    queueQuestionTranslation
+  } = useQuizBilingual();
 
   // Share link copied state
   const [copied, setCopied] = useState(false);
@@ -309,6 +343,9 @@ export default function CurrentAffairsQuizClient({
   const handleSubmitTest = (_autoSubmit = false) => {
     setIsTimerRunning(false);
     setShowSubmitModal(false);
+    setHasSubmittedTest(true);
+    setResultReviewTab(null);
+    setResultSubjectFilter('All');
     setTimeTakenSeconds(Math.min(durationSeconds, Math.max(0, elapsedRef.current)));
     setMode('result');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -326,6 +363,9 @@ export default function CurrentAffairsQuizClient({
         clearInterval(timer);
         setIsTimerRunning(false);
         setShowSubmitModal(false);
+        setHasSubmittedTest(true);
+        setResultReviewTab(null);
+        setResultSubjectFilter('All');
         setTimeTakenSeconds(durationSeconds);
         setMode('result');
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -338,6 +378,10 @@ export default function CurrentAffairsQuizClient({
   const handleRestartTest = () => {
     setSelectedAnswers({});
     setMarkedForReview({});
+    setHasSubmittedTest(false);
+    setStudyStatusFilter('all');
+    setResultReviewTab(null);
+    setResultSubjectFilter('All');
     setCurrentIdx(0);
     elapsedRef.current = 0;
     setElapsedSeconds(0);
@@ -368,7 +412,22 @@ export default function CurrentAffairsQuizClient({
   const percentage = totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 0;
 
   const currentQ = questions[currentIdx] || questions[0];
+  const nextQ = questions[currentIdx + 1] || null;
   const currentQId = currentQ ? String(currentQ.id) : '';
+
+  useEffect(() => {
+    if (mode !== 'test' || !currentQ) return;
+    queueQuestionTranslation(currentQ, false);
+    if (nextQ) queueQuestionTranslation(nextQ, false);
+  }, [mode, currentQ, nextQ, quizLanguage, queueQuestionTranslation]);
+
+  const openResultReview = (tab: QuizResultReviewTab, subject: string = 'All') => {
+    setResultReviewTab(tab);
+    setResultSubjectFilter(subject);
+    if (typeof window !== 'undefined' && resultReviewRef.current) {
+      resultReviewRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   const pageUrl = typeof window !== 'undefined' ? window.location.href : `https://careerdiary.in/current-affairs/${activePost.slug || activePost.id}`;
   const shareTitle = `${activePost.title} (${totalQuestions} MCQs • ${durationMinutes} Min Live Test)`;
@@ -428,6 +487,27 @@ export default function CurrentAffairsQuizClient({
 
             {/* Mode Switcher Buttons */}
             <div style={{ display: 'flex', gap: '8px', background: 'rgba(0,0,0,0.25)', padding: '5px', borderRadius: '10px', flexWrap: 'wrap' }}>
+              {hasSubmittedTest && (
+                <button
+                  type="button"
+                  onClick={() => setMode('result')}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '7px',
+                    border: 'none',
+                    fontSize: '0.84rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: mode === 'result' ? '#2563eb' : 'rgba(255,255,255,0.12)',
+                    color: '#ffffff',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px'
+                  }}
+                >
+                  <Trophy size={15} /> Scorecard
+                </button>
+              )}
               {totalQuestions > 0 && (
                 <>
                   <button
@@ -512,7 +592,7 @@ export default function CurrentAffairsQuizClient({
                 }}
               >
                 {/* Meta Top: Q Number & Marks */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', paddingBottom: '12px', borderBottom: '1px solid #f1f5f9' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', paddingBottom: '12px', borderBottom: '1px solid #f1f5f9', flexWrap: 'wrap', gap: '8px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <span style={{ background: '#2563eb', color: '#ffffff', fontWeight: 800, fontSize: '0.9rem', padding: '4px 12px', borderRadius: '6px' }}>
                       Question {currentIdx + 1} of {totalQuestions}
@@ -523,14 +603,32 @@ export default function CurrentAffairsQuizClient({
                       </span>
                     )}
                   </div>
-                  <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#16a34a' }}>
-                    Marks: +{posMarkLabel} / -{negMarkLabel}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <QuizLanguageToggle quizLanguage={quizLanguage} onChange={changeQuizLanguage} compact={true} accentColor="#2563eb" />
+                    <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#16a34a' }}>
+                      Marks: +{posMarkLabel} / -{negMarkLabel}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Question Text */}
                 <div style={{ fontSize: '1.18rem', fontWeight: 700, color: '#0f172a', lineHeight: 1.55, marginBottom: '22px', whiteSpace: 'pre-line' }}>
-                  {currentQ?.question}
+                  {currentQ && (
+                    <LocalizedQuizText
+                      rawText={currentQ.question}
+                      explicitHi={currentQ.question_hi}
+                      explicitEn={currentQ.question_en}
+                      quizLanguage={quizLanguage}
+                      translatedTexts={translatedTexts}
+                      isTranslating={isTranslating}
+                      variant="block"
+                    />
+                  )}
+                  {translationWarning && (
+                    <div style={{ fontSize: '0.76rem', color: '#b45309', marginTop: '6px', fontWeight: 600 }}>
+                      {translationWarning}
+                    </div>
+                  )}
                 </div>
 
                 {/* Optional Question Diagrams (Single or Multi-image) */}
@@ -578,6 +676,8 @@ export default function CurrentAffairsQuizClient({
                         }}
                       >
                         <div
+                          className="notranslate"
+                          translate="no"
                           style={{
                             width: '36px',
                             height: '36px',
@@ -596,7 +696,9 @@ export default function CurrentAffairsQuizClient({
                           {key}
                         </div>
                         <div style={{ fontSize: '1.02rem', color: isSelected ? '#1e3a8a' : '#1e293b', fontWeight: isSelected ? 600 : 500, lineHeight: 1.45, whiteSpace: 'pre-line' }}>
-                          {renderOptionContent(optText)}
+                          {currentQ
+                            ? renderLocalizedQuizOption(currentQ, key, optText, quizLanguage, translatedTexts, isTranslating, renderOptionContent)
+                            : renderOptionContent(optText)}
                         </div>
                       </div>
                     );
@@ -877,28 +979,74 @@ export default function CurrentAffairsQuizClient({
               <div style={{ fontWeight: 700, color: '#1e3a8a', fontSize: '0.95rem' }}>
                 💡 Instant Practice Mode: Click any option to test yourself, correct answer and explanation will appear instantly!
               </div>
-              <button
-                onClick={() => setMode('test')}
-                style={{
-                  background: '#2563eb',
-                  color: '#ffffff',
-                  border: 'none',
-                  borderRadius: '6px',
-                  padding: '6px 14px',
-                  fontSize: '0.85rem',
-                  fontWeight: 700,
-                  cursor: 'pointer'
-                }}
-              >
-                Switch to {durationMinutes}-Min Timed Test
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <QuizLanguageToggle quizLanguage={quizLanguage} onChange={changeQuizLanguage} compact={true} accentColor="#2563eb" />
+                <button
+                  onClick={() => setMode('test')}
+                  style={{
+                    background: '#2563eb',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '6px',
+                    padding: '6px 14px',
+                    fontSize: '0.85rem',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Switch to {durationMinutes}-Min Timed Test
+                </button>
+              </div>
             </div>
+
+            {translationWarning && (
+              <div style={{ fontSize: '0.8rem', color: '#b45309', fontWeight: 600 }}>
+                {translationWarning}
+              </div>
+            )}
+
+            {hasSubmittedTest && (
+              <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '12px 16px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#475569' }}>टेस्ट परिणाम फ़िल्टर:</span>
+                {[
+                  { id: 'all' as const, label: `All (${totalQuestions})`, bg: '#2563eb' },
+                  { id: 'correct' as const, label: `✅ Correct (${correctCount})`, bg: '#16a34a' },
+                  { id: 'incorrect' as const, label: `❌ Wrong (${incorrectCount})`, bg: '#dc2626' },
+                  { id: 'skipped' as const, label: `⏭️ Skipped (${unattemptedCount})`, bg: '#475569' }
+                ].map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setStudyStatusFilter(item.id)}
+                    style={{
+                      padding: '4px 12px',
+                      borderRadius: '20px',
+                      border: 'none',
+                      backgroundColor: studyStatusFilter === item.id ? item.bg : '#f1f5f9',
+                      color: studyStatusFilter === item.id ? '#ffffff' : '#334155',
+                      fontSize: '0.8rem',
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {questions.map((q, idx) => {
               const qKey = String(q.id);
               const qImgs = getQuestionImages(q);
               const sImgs = getSolutionImages(q);
               const normCorrect = String(q.correct_answer || '').trim().toUpperCase();
+              const testAns = hasSubmittedTest ? selectedAnswers[qKey] : '';
+              const isTestCorrect = Boolean(testAns && testAns.trim().toUpperCase() === normCorrect);
+              if (hasSubmittedTest && studyStatusFilter !== 'all') {
+                if (studyStatusFilter === 'correct' && !isTestCorrect) return null;
+                if (studyStatusFilter === 'incorrect' && (!testAns || isTestCorrect)) return null;
+                if (studyStatusFilter === 'skipped' && Boolean(testAns)) return null;
+              }
               const userOpt = studyAnswers[qKey];
               const isRevealed = Boolean(studyRevealed[qKey] || userOpt);
 
@@ -909,14 +1057,38 @@ export default function CurrentAffairsQuizClient({
                       background: '#ffffff',
                       borderRadius: '14px',
                       padding: '22px 24px',
-                      border: '1.5px solid #cbd5e1',
+                      border: hasSubmittedTest
+                        ? `1.5px solid ${!testAns ? '#cbd5e1' : isTestCorrect ? '#86efac' : '#fca5a5'}`
+                        : '1.5px solid #cbd5e1',
                       boxShadow: '0 2px 6px rgba(0,0,0,0.03)'
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                      <span style={{ background: '#2563eb', color: '#ffffff', fontWeight: 800, fontSize: '0.85rem', padding: '3px 10px', borderRadius: '4px' }}>
-                        Q{idx + 1} of {totalQuestions}
-                      </span>
+                    <VisibleQuestionTranslator
+                      question={q}
+                      quizLanguage={quizLanguage}
+                      includeSolution={isRevealed}
+                      onNeedTranslation={queueQuestionTranslation}
+                    />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ background: '#2563eb', color: '#ffffff', fontWeight: 800, fontSize: '0.85rem', padding: '3px 10px', borderRadius: '4px' }}>
+                          Q{idx + 1} of {totalQuestions}
+                        </span>
+                        {hasSubmittedTest && (
+                          <span
+                            style={{
+                              fontSize: '0.74rem',
+                              fontWeight: 700,
+                              padding: '3px 9px',
+                              borderRadius: '6px',
+                              backgroundColor: !testAns ? '#f1f5f9' : isTestCorrect ? '#dcfce7' : '#fee2e2',
+                              color: !testAns ? '#475569' : isTestCorrect ? '#166534' : '#991b1b'
+                            }}
+                          >
+                            {!testAns ? '⏭️ Skipped' : isTestCorrect ? `✅ Correct (+${posMarkLabel})` : `❌ Wrong (-${negMarkLabel})`}
+                          </span>
+                        )}
+                      </div>
                       <button
                         onClick={() => setStudyRevealed(prev => ({ ...prev, [qKey]: !prev[qKey] }))}
                         style={{
@@ -937,7 +1109,15 @@ export default function CurrentAffairsQuizClient({
                     </div>
 
                     <div style={{ fontSize: '1.15rem', fontWeight: 700, color: '#0f172a', lineHeight: 1.5, marginBottom: '18px', whiteSpace: 'pre-line' }}>
-                      {q.question}
+                      <LocalizedQuizText
+                        rawText={q.question}
+                        explicitHi={q.question_hi}
+                        explicitEn={q.question_en}
+                        quizLanguage={quizLanguage}
+                        translatedTexts={translatedTexts}
+                        isTranslating={isTranslating}
+                        variant="block"
+                      />
                     </div>
 
                     {/* Optional Question Diagrams (Single or Multi-image) */}
@@ -1009,6 +1189,8 @@ export default function CurrentAffairsQuizClient({
                             }}
                           >
                             <div
+                              className="notranslate"
+                              translate="no"
                               style={{
                                 width: '32px',
                                 height: '32px',
@@ -1026,7 +1208,9 @@ export default function CurrentAffairsQuizClient({
                             >
                               {key}
                             </div>
-                            <span style={{ fontWeight: isUserChoice || (isRevealed && isRightAns) ? 600 : 500, whiteSpace: 'pre-line' }}>{renderOptionContent(optText)}</span>
+                            <span style={{ fontWeight: isUserChoice || (isRevealed && isRightAns) ? 600 : 500, whiteSpace: 'pre-line' }}>
+                              {renderLocalizedQuizOption(q, key, optText, quizLanguage, translatedTexts, isTranslating, renderOptionContent)}
+                            </span>
                             {isRevealed && isRightAns && <CheckCircle2 size={18} color="#16a34a" style={{ marginLeft: 'auto', flexShrink: 0 }} />}
                             {isRevealed && isUserChoice && !isRightAns && <XCircle size={18} color="#dc2626" style={{ marginLeft: 'auto', flexShrink: 0 }} />}
                           </div>
@@ -1038,10 +1222,24 @@ export default function CurrentAffairsQuizClient({
                     {isRevealed && (
                       <div style={{ background: '#f0fdf4', borderLeft: '4px solid #16a34a', padding: '14px 18px', borderRadius: '6px' }}>
                         <div style={{ fontWeight: 800, color: '#15803d', fontSize: '0.95rem', marginBottom: '4px' }}>
-                          ✅ सही उत्तर: Option ({normCorrect}) {q.options?.[normCorrect] ? '- ' : ''}{q.options?.[normCorrect] ? renderOptionContent(q.options[normCorrect]) : ''}
+                          ✅ सही उत्तर: Option ({normCorrect}) {q.options?.[normCorrect] ? '- ' : ''}
+                          {q.options?.[normCorrect] ? renderLocalizedQuizOption(q, normCorrect, q.options[normCorrect], quizLanguage, translatedTexts, isTranslating, renderOptionContent) : ''}
                         </div>
                         <div style={{ fontSize: '0.92rem', color: '#1e293b', lineHeight: 1.6, whiteSpace: 'pre-line' }}>
-                          <strong>विस्तृत व्याख्या:</strong> {q.solution || `सही विकल्प (${normCorrect}) है।`}
+                          <strong>विस्तृत व्याख्या:</strong>{' '}
+                          {q.solution && q.solution.trim() ? (
+                            <LocalizedQuizText
+                              rawText={q.solution}
+                              explicitHi={q.solution_hi}
+                              explicitEn={q.solution_en}
+                              quizLanguage={quizLanguage}
+                              translatedTexts={translatedTexts}
+                              isTranslating={isTranslating}
+                              variant="block"
+                            />
+                          ) : (
+                            `सही विकल्प (${normCorrect}) है।`
+                          )}
                         </div>
                         {sImgs.length > 0 && (
                           <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -1108,39 +1306,65 @@ export default function CurrentAffairsQuizClient({
                 You have submitted the {totalQuestions} MCQs Current Affairs Test. Here is your detailed performance report:
               </p>
 
-              {/* Stats Grid */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '14px', maxWidth: '800px', margin: '0 auto' }}>
-                <div style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px' }}>
+              {/* Interactive Stats Grid */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '14px', maxWidth: '820px', margin: '0 auto' }}>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('attempted')}
+                  style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1px solid rgba(255,255,255,0.2)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                >
                   <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>TOTAL SCORE</div>
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#fef08a', marginTop: '4px' }}>{score} / {maxScore}</div>
-                </div>
-                <div style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px' }}>
+                  <div style={{ fontSize: '0.68rem', color: '#e0f2fe', marginTop: '3px' }}>सही + गलत देखें ↓</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('attempted')}
+                  style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1px solid rgba(255,255,255,0.2)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                >
                   <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>ACCURACY</div>
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#86efac', marginTop: '4px' }}>{percentage}%</div>
-                </div>
-                <div style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px' }}>
-                  <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>CORRECT</div>
+                  <div style={{ fontSize: '0.68rem', color: '#e0f2fe', marginTop: '3px' }}>Attempted: {totalAttempted} ↓</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('correct')}
+                  style={{ background: 'rgba(34, 197, 94, 0.25)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1.5px solid rgba(134, 239, 172, 0.5)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                >
+                  <div style={{ fontSize: '0.8rem', color: '#d1fae5', fontWeight: 700 }}>CORRECT</div>
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#4ade80', marginTop: '4px' }}>{correctCount}</div>
-                </div>
-                <div style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px' }}>
-                  <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>INCORRECT</div>
+                  <div style={{ fontSize: '0.68rem', color: '#86efac', marginTop: '3px' }}>सभी सही देखें ↓</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('incorrect')}
+                  style={{ background: 'rgba(239, 68, 68, 0.25)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1.5px solid rgba(252, 165, 165, 0.5)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                >
+                  <div style={{ fontSize: '0.8rem', color: '#fee2e2', fontWeight: 700 }}>INCORRECT</div>
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#f87171', marginTop: '4px' }}>{incorrectCount}</div>
-                </div>
-                <div style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px' }}>
-                  <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>TIME TAKEN</div>
-                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#93c5fd', marginTop: '4px' }}>{formatTimer(timeTakenSeconds)}</div>
-                </div>
+                  <div style={{ fontSize: '0.68rem', color: '#fca5a5', marginTop: '3px' }}>सभी गलत देखें ↓</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openResultReview('skipped')}
+                  style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1px solid rgba(255,255,255,0.2)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                >
+                  <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>SKIPPED</div>
+                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#93c5fd', marginTop: '4px' }}>{unattemptedCount}</div>
+                  <div style={{ fontSize: '0.68rem', color: '#e2e8f0', marginTop: '3px' }}>Time: {formatTimer(timeTakenSeconds)}</div>
+                </button>
               </div>
 
-              <div style={{ marginTop: '24px' }}>
+              <div style={{ marginTop: '24px', display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'center' }}>
                 <button
+                  type="button"
                   onClick={handleRestartTest}
                   style={{
                     background: '#ffffff',
                     color: '#065f46',
                     border: 'none',
                     borderRadius: '8px',
-                    padding: '12px 28px',
+                    padding: '12px 26px',
                     fontWeight: 800,
                     fontSize: '0.95rem',
                     cursor: 'pointer',
@@ -1152,153 +1376,63 @@ export default function CurrentAffairsQuizClient({
                 >
                   <RotateCcw size={16} /> Retake {durationMinutes}-Min Test
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStudyAnswers({ ...selectedAnswers });
+                    const allOpen: { [qId: string]: boolean } = {};
+                    questions.forEach(q => {
+                      allOpen[String(q.id)] = true;
+                    });
+                    setStudyRevealed(allOpen);
+                    setStudyStatusFilter('all');
+                    setMode('study');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.15)',
+                    color: '#ffffff',
+                    border: '1.5px solid rgba(255, 255, 255, 0.45)',
+                    borderRadius: '8px',
+                    padding: '12px 24px',
+                    fontWeight: 800,
+                    fontSize: '0.95rem',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}
+                >
+                  <BookOpen size={16} /> Detailed Answer Key &amp; Study (सभी प्रश्नों का हल)
+                </button>
               </div>
             </div>
 
             {/* In-Between Ad (Dis2) */}
             <Dis2Ad label="ADVERTISEMENT" />
 
-            {/* Question by Question Review */}
-            <div>
-              <h3 style={{ fontSize: '1.3rem', fontWeight: 800, color: '#0f172a', marginBottom: '16px' }}>
-                Detailed Question Solutions & Explanations ({totalQuestions})
-              </h3>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                {questions.map((q, idx) => {
-                  const qKey = String(q.id);
-                  const qImgs = getQuestionImages(q);
-                  const sImgs = getSolutionImages(q);
-                  const normCorrect = String(q.correct_answer || '').trim().toUpperCase();
-                  const userAns = selectedAnswers[qKey];
-                  const isCorrect = Boolean(userAns && userAns.trim().toUpperCase() === normCorrect);
-                  const isAttempted = Boolean(userAns);
-
-                  return (
-                    <div
-                      key={qKey}
-                      style={{
-                        background: '#ffffff',
-                        borderRadius: '14px',
-                        padding: '20px 24px',
-                        border: isAttempted ? (isCorrect ? '2px solid #86efac' : '2px solid #fca5a5') : '1.5px solid #cbd5e1'
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                        <span style={{ background: '#2563eb', color: '#ffffff', fontWeight: 800, fontSize: '0.85rem', padding: '3px 10px', borderRadius: '4px' }}>
-                          Q{idx + 1}
-                        </span>
-                        {isAttempted ? (
-                          isCorrect ? (
-                            <span style={{ color: '#16a34a', fontWeight: 700, fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                              <CheckCircle2 size={16} /> Correct (+{posMarkLabel})
-                            </span>
-                          ) : (
-                            <span style={{ color: '#dc2626', fontWeight: 700, fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                              <XCircle size={16} /> Incorrect (-{negMarkLabel})
-                            </span>
-                          )
-                        ) : (
-                          <span style={{ color: '#64748b', fontWeight: 600, fontSize: '0.85rem' }}>
-                            Unattempted (0.00)
-                          </span>
-                        )}
-                      </div>
-
-                      <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#0f172a', marginBottom: '14px', whiteSpace: 'pre-line' }}>
-                        {q.question}
-                      </div>
-
-                      {/* Optional Question Diagrams */}
-                      {qImgs.length > 0 && (
-                        <div style={{ marginBottom: '14px', display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'center' }}>
-                          {qImgs.map((imgSrc, imgIdx) => (
-                            <img
-                              key={imgIdx}
-                              src={imgSrc}
-                              alt={`Question ${qKey} diagram ${imgIdx + 1}`}
-                              style={{ maxWidth: '100%', maxHeight: '240px', borderRadius: '8px', border: '1px solid #e2e8f0', objectFit: 'contain' }}
-                            />
-                          ))}
-                        </div>
-                      )}
-
-                      {/* Options Review */}
-                      <div
-                        className="ca-options-grid"
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: 'repeat(2, 1fr)',
-                          gap: '10px',
-                          marginBottom: '14px'
-                        }}
-                      >
-                        {Object.entries(q.options || {}).map(([k, text]) => {
-                          if (!text) return null;
-                          const isRight = k.trim().toUpperCase() === normCorrect;
-                          const isUserPicked = userAns === k;
-
-                          let bg = '#ffffff';
-                          let border = '1px solid #cbd5e1';
-                          let textCol = '#334155';
-
-                          if (isRight) {
-                            bg = '#dcfce7';
-                            border = '2px solid #16a34a';
-                            textCol = '#14532d';
-                          } else if (isUserPicked && !isRight) {
-                            bg = '#fee2e2';
-                            border = '2px solid #dc2626';
-                            textCol = '#7f1d1d';
-                          }
-
-                          return (
-                            <div
-                              key={k}
-                              style={{
-                                padding: '10px 14px',
-                                borderRadius: '6px',
-                                border,
-                                background: bg,
-                                color: textCol,
-                                fontSize: '0.92rem',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '8px'
-                              }}
-                            >
-                              <span style={{ fontWeight: 800 }}>({k})</span>
-                              <span style={{ whiteSpace: 'pre-line' }}>{renderOptionContent(text)}</span>
-                              {isRight && <Check size={14} color="#16a34a" style={{ marginLeft: 'auto', flexShrink: 0 }} />}
-                              {isUserPicked && !isRight && <XCircle size={14} color="#dc2626" style={{ marginLeft: 'auto', flexShrink: 0 }} />}
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      {/* Solution */}
-                      <div style={{ background: '#f8fafc', borderLeft: '4px solid #2563eb', padding: '12px 16px', borderRadius: '6px' }}>
-                        <div style={{ fontSize: '0.9rem', color: '#1e293b', lineHeight: 1.6, whiteSpace: 'pre-line' }}>
-                          <strong>विस्तृत उत्तर:</strong> {q.solution || `सही विकल्प (${normCorrect}) है।`}
-                        </div>
-                        {sImgs.length > 0 && (
-                          <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                            {sImgs.map((imgSrc, imgIdx) => (
-                              <img
-                                key={imgIdx}
-                                src={imgSrc}
-                                alt={`Solution ${qKey} diagram ${imgIdx + 1}`}
-                                style={{ maxWidth: '100%', maxHeight: '260px', borderRadius: '8px', border: '1px solid #cbd5e1', objectFit: 'contain', background: '#ffffff' }}
-                              />
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            {/* Open Correct & Incorrect Review Section */}
+            <QuizResultReviewSection
+              questions={questions}
+              selectedAnswers={selectedAnswers}
+              marksPerQuestion={marksPerQuestion}
+              negativeMarks={negativeMarks}
+              quizLanguage={quizLanguage}
+              onChangeLanguage={changeQuizLanguage}
+              translatedTexts={translatedTexts}
+              isTranslating={isTranslating}
+              translationWarning={translationWarning}
+              onNeedTranslation={queueQuestionTranslation}
+              activeTab={resultReviewTab}
+              onTabChange={tab => setResultReviewTab(tab)}
+              subjectFilter={resultSubjectFilter}
+              onSubjectFilterChange={subj => setResultSubjectFilter(subj)}
+              reviewRef={resultReviewRef}
+              renderMediaOption={renderOptionContent}
+              getQuestionImages={getQuestionImages}
+              getSolutionImages={getSolutionImages}
+              accentColor="#2563eb"
+            />
           </div>
         )}
 

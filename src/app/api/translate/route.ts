@@ -1,11 +1,18 @@
-import { isNonTranslatableText } from '../../../utils/bilingualQuiz';
+import {
+  extractClients5Text,
+  hasDevanagari,
+  isNonTranslatableText,
+  splitTextIntoChunks
+} from '../../../utils/bilingualQuiz';
 
 export const dynamic = 'force-dynamic';
 
-const MAX_CHUNK_CHARS = 420;
 const MAX_BATCH_SIZE = 20;
 const MAX_CACHE_SIZE = 2000;
 const TRANSLATE_TIMEOUT_MS = 6000;
+
+const BROWSER_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 const serverTranslationCache = new Map<string, string>();
 
@@ -17,61 +24,78 @@ function setServerCache(key: string, val: string) {
   serverTranslationCache.set(key, val);
 }
 
-function splitIntoChunks(text: string): string[] {
-  const clean = text.trim();
-  if (clean.length <= MAX_CHUNK_CHARS) return [clean];
+function shouldTranslateChunk(chunk: string, targetLang: 'en' | 'hi'): boolean {
+  const hasHi = hasDevanagari(chunk);
+  if (targetLang === 'en' && !hasHi) return false;
+  if (targetLang === 'hi' && hasHi && !/[A-Za-z]{3,}/.test(chunk)) return false;
+  return true;
+}
 
-  const lines = clean.split('\n');
-  const chunks: string[] = [];
-  let current = '';
-
-  const pushPiece = (piece: string) => {
-    const p = piece.trim();
-    if (!p) return;
-    if (p.length <= MAX_CHUNK_CHARS) {
-      if (current && current.length + p.length + 1 <= MAX_CHUNK_CHARS) {
-        current += '\n' + p;
-      } else {
-        if (current) chunks.push(current);
-        current = p;
-      }
-      return;
-    }
-
-    // Split long line by sentence delimiters or spaces
-    const sentences = p.split(/(?<=[।.?!])\s+/);
-    for (const s of sentences) {
-      if (s.length <= MAX_CHUNK_CHARS) {
-        if (current && current.length + s.length + 1 <= MAX_CHUNK_CHARS) {
-          current += ' ' + s;
-        } else {
-          if (current) chunks.push(current);
-          current = s;
-        }
-      } else {
-        let idx = 0;
-        while (idx < s.length) {
-          let end = Math.min(idx + MAX_CHUNK_CHARS, s.length);
-          if (end < s.length) {
-            const lastSpace = s.lastIndexOf(' ', end);
-            if (lastSpace > idx + 100) end = lastSpace;
-          }
-          const slice = s.slice(idx, end).trim();
-          if (slice) {
-            if (current) chunks.push(current);
-            current = slice;
-          }
-          idx = end;
-        }
-      }
-    }
-  };
-
-  for (const line of lines) {
-    pushPiece(line);
+async function fetchWithTimeout(url: string, headers?: Record<string, string>): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), TRANSLATE_TIMEOUT_MS);
+  try {
+    return await fetch(url, { signal: controller.signal, headers });
+  } finally {
+    clearTimeout(timeout);
   }
-  if (current) chunks.push(current);
-  return chunks;
+}
+
+async function tryClients5(chunk: string, sourceLang: 'en' | 'hi', targetLang: 'en' | 'hi'): Promise<string | null> {
+  try {
+    const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${sourceLang}&tl=${targetLang}&q=${encodeURIComponent(chunk)}`;
+    const res = await fetchWithTimeout(url, { 'User-Agent': BROWSER_UA, Accept: 'application/json' });
+    if (!res.ok) return null;
+    const data: unknown = await res.json();
+    const out = extractClients5Text(data);
+    return out && out !== chunk.trim() ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+async function tryGtx(chunk: string, sourceLang: 'en' | 'hi', targetLang: 'en' | 'hi'): Promise<string | null> {
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sourceLang}&tl=${targetLang}&dt=t&q=${encodeURIComponent(chunk)}`;
+    const res = await fetchWithTimeout(url, { 'User-Agent': BROWSER_UA, Accept: 'application/json' });
+    if (!res.ok) return null;
+    const data: any = await res.json();
+    if (!Array.isArray(data) || !Array.isArray(data[0])) return null;
+    const out = data[0]
+      .map((seg: unknown) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+      .join('')
+      .trim();
+    return out && out !== chunk.trim() ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+async function tryMyMemory(chunk: string, sourceLang: 'en' | 'hi', targetLang: 'en' | 'hi'): Promise<string | null> {
+  try {
+    const subChunks = splitTextIntoChunks(chunk, 420);
+    const outParts: string[] = [];
+    for (const sub of subChunks) {
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(sub)}&langpair=${sourceLang}|${targetLang}`;
+      const res = await fetchWithTimeout(url, { Accept: 'application/json' });
+      if (!res.ok) return null;
+      const data: any = await res.json();
+      const translated = String(data?.responseData?.translatedText || '').trim();
+      if (
+        data?.responseStatus !== 200 ||
+        !translated ||
+        translated.includes('MYMEMORY WARNING') ||
+        translated.includes('QUERY LENGTH LIMIT')
+      ) {
+        return null;
+      }
+      outParts.push(translated);
+    }
+    const joined = outParts.join('\n').trim();
+    return joined && joined !== chunk.trim() ? joined : null;
+  } catch {
+    return null;
+  }
 }
 
 async function translateSingleChunk(
@@ -79,44 +103,25 @@ async function translateSingleChunk(
   targetLang: 'en' | 'hi'
 ): Promise<{ text: string; failed: boolean }> {
   const sourceLang: 'en' | 'hi' = targetLang === 'en' ? 'hi' : 'en';
+  if (!shouldTranslateChunk(chunk, targetLang)) {
+    return { text: chunk, failed: false };
+  }
+
   const cacheKey = `${sourceLang}:${targetLang}:${chunk}`;
   const cached = serverTranslationCache.get(cacheKey);
   if (cached) return { text: cached, failed: false };
 
-  const hasDevanagari = /[\u0900-\u097F]/.test(chunk);
-  if (targetLang === 'en' && !hasDevanagari) {
-    return { text: chunk, failed: false };
-  }
-  if (targetLang === 'hi' && hasDevanagari && !/[A-Za-z]{3,}/.test(chunk)) {
-    return { text: chunk, failed: false };
-  }
+  const translated =
+    (await tryClients5(chunk, sourceLang, targetLang)) ||
+    (await tryGtx(chunk, sourceLang, targetLang)) ||
+    (await tryMyMemory(chunk, sourceLang, targetLang));
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), TRANSLATE_TIMEOUT_MS);
-
-  try {
-    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=${sourceLang}|${targetLang}`;
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) return { text: chunk, failed: true };
-
-    const data: any = await res.json();
-    const translated = String(data?.responseData?.translatedText || '').trim();
-    if (
-      data?.responseStatus !== 200 ||
-      !translated ||
-      translated.includes('MYMEMORY WARNING') ||
-      translated.includes('QUERY LENGTH LIMIT')
-    ) {
-      return { text: chunk, failed: true };
-    }
-
-    setServerCache(cacheKey, translated);
-    return { text: translated, failed: false };
-  } catch {
+  if (!translated) {
     return { text: chunk, failed: true };
-  } finally {
-    clearTimeout(timeout);
   }
+
+  setServerCache(cacheKey, translated);
+  return { text: translated, failed: false };
 }
 
 async function translateText(text: string, targetLang: 'en' | 'hi'): Promise<{ text: string; failed: boolean }> {
@@ -129,7 +134,7 @@ async function translateText(text: string, targetLang: 'en' | 'hi'): Promise<{ t
   const cachedFull = serverTranslationCache.get(fullKey);
   if (cachedFull) return { text: cachedFull, failed: false };
 
-  const chunks = splitIntoChunks(clean);
+  const chunks = splitTextIntoChunks(clean, 1200);
   const translatedChunks: string[] = [];
   let anyFailed = false;
 
@@ -160,7 +165,6 @@ export async function POST(request: Request) {
     const results: string[] = new Array(texts.length);
     let fallbackCount = 0;
 
-    // Process with bounded concurrency (4 at a time)
     const CONCURRENCY = 4;
     for (let i = 0; i < texts.length; i += CONCURRENCY) {
       const slice = texts.slice(i, i + CONCURRENCY);
