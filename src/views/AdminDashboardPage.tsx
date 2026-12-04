@@ -859,6 +859,8 @@ export default function AdminDashboardPage({
   const [itemsPerPage, setItemsPerPage] = useState('20'); // '10' | '15' | '20' | '50' | '100' | '200' | '500' | 'all'
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [editingJobId, setEditingJobId] = useState(null);
+  const [isSavingJob, setIsSavingJob] = useState(false);
+  const isSavingJobRef = useRef(false);
   const [importUrl, setImportUrl] = useState('');
   const [isImporting, setIsImporting] = useState(false);
   const [isCustomBadge, setIsCustomBadge] = useState(false);
@@ -1942,8 +1944,12 @@ export default function AdminDashboardPage({
         if (!aHasSuffix && bHasSuffix) return -1;
         return (b.updatedAt || '').localeCompare(a.updatedAt || '');
       });
+      const keepId = sorted[0]?.id;
+      const keepSafeId = cleanJobId(keepId || '');
       // Keep sorted[0], delete all other duplicates
       sorted.slice(1).forEach(dupe => {
+        if (!dupe?.id) return;
+        if (dupe.id === keepId || (keepSafeId && cleanJobId(dupe.id) === keepSafeId)) return;
         onDeleteJob(dupe.id);
         deletedCount++;
       });
@@ -5077,31 +5083,34 @@ export default function AdminDashboardPage({
     showToast('💡 Tip: Paste a URL, JSON snippet, or HTML table code to auto-import fields', 'info');
   };
 
-  const handlePublish = async () => {
-    if (!form.title.trim()) {
-      showToast('Post Title is required!', 'error');
-      return;
-    }
-
+  const buildJobPayloadFromForm = (targetStatus) => {
+    const isDraft = targetStatus === 'Draft';
     const baseSlug = cleanSlug(form.slug || form.title);
+    const baseId = cleanJobId(form.slug || form.title);
     const normalizeStr = s => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const cleanFormTitle = normalizeStr(form.title);
 
-    // Look for existing job to update instead of creating duplicate:
-    // 1) Explicitly editing an existing post (editingJobId)
-    // 2) Slug / ID matches an existing job (case-insensitive)
-    // 3) Exact title matches an existing job (case-insensitive)
-    // 4) Normalized clean title matches an existing job (ignoring punctuation/spaces)
-    const existingJob = jobs.find(j => 
-      (editingJobId && (j.id === editingJobId || cleanSlug(j.id) === cleanSlug(editingJobId))) ||
-      (baseSlug && cleanSlug(j.id) === baseSlug) ||
-      (form.title && j.title && j.title.trim().toLowerCase() === form.title.trim().toLowerCase()) ||
-      (cleanFormTitle && j.title && normalizeStr(j.title) === cleanFormTitle)
+    // Prefer explicit editingJobId match first so edits always update the active post in place
+    const editingMatch = editingJobId
+      ? jobs.find(j => j && (j.id === editingJobId || cleanJobId(j.id) === cleanJobId(editingJobId) || cleanSlug(j.id) === cleanSlug(editingJobId)))
+      : null;
+
+    // Otherwise fall back to slug / ID / exact title / normalized title match to avoid duplicates
+    const existingJob = editingMatch || jobs.find(j =>
+      j && (
+        (baseId && (cleanJobId(j.id) === baseId || cleanJobId(j.slug) === baseId)) ||
+        (baseSlug && (cleanSlug(j.id) === baseSlug || cleanSlug(j.slug) === baseSlug)) ||
+        (form.title && j.title && j.title.trim().toLowerCase() === form.title.trim().toLowerCase()) ||
+        (cleanFormTitle && j.title && normalizeStr(j.title) === cleanFormTitle)
+      )
     );
 
     const isExplicitEdit = Boolean(editingJobId);
     const isUpdate = Boolean(existingJob);
-    const finalSlug = cleanSlug(existingJob?.id || baseSlug);
+    const resolvedExistingId = existingJob?.id ? (cleanJobId(existingJob.id) || cleanSlug(existingJob.id)) : '';
+    const finalSlug = resolvedExistingId || cleanJobId(baseSlug) || baseId || (isDraft ? `draft-${Date.now()}` : '');
+    const previousIdCandidate = editingJobId || existingJob?.id || '';
+    const previousId = previousIdCandidate && cleanJobId(previousIdCandidate) !== finalSlug ? previousIdCandidate : '';
 
     const safeDates = sanitizeMetaRecord({
       ...(isExplicitEdit ? {} : sanitizeMetaRecord(existingJob?.importantDates || existingJob?.important_dates || {})),
@@ -5132,12 +5141,20 @@ export default function AdminDashboardPage({
       'Join WhatsApp Channel': 'https://whatsapp.com/channel/0029Va4bvoj6rsQxfA1Pzx2u'
     });
 
-    const newJob = {
+    const editorHtml = visualEditorRef.current ? visualEditorRef.current.innerHTML : form.content;
+    const rawContent = editorHtml || (form.content || '').trim() || (existingJob?.content ?? '');
+    const cleanContent = autoLinkSocialChannels(rawContent).trim();
+    const cleanHtmlContent = autoLinkSocialChannels(editorHtml || (form.content || '').trim() || (existingJob?.htmlContent ?? existingJob?.content ?? '')).trim();
+    const todayDateStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' });
+    const resolvedImage = (form.faqImage || form.postImage || form.bannerImage || '').trim();
+
+    const jobPayload = {
       ...(existingJob || {}),
+      ...(previousId ? { _previousId: previousId } : {}),
       id: finalSlug,
       slug: finalSlug,
       title: form.title.trim(),
-      status: 'Published',
+      status: isDraft ? 'Draft' : 'Published',
       category: form.category || (existingJob ? existingJob.category : 'LATEST JOB'),
       secondaryCategories: form.secondaryCategories || existingJob?.secondaryCategories || [],
       additionalCategories: form.secondaryCategories || existingJob?.additionalCategories || [],
@@ -5157,13 +5174,13 @@ export default function AdminDashboardPage({
       lastDate: form.lastDate.trim() || (existingJob?.lastDate ?? ''),
       appLast: form.lastDate.trim() || (existingJob?.appLast ?? ''),
       appStart: form.appStart.trim() || (existingJob?.appStart ?? ''),
-      badge: form.badge !== undefined ? form.badge : (existingJob?.badge ?? 'New!'),
+      badge: form.badge !== undefined ? form.badge : (existingJob?.badge ?? (isDraft ? 'Draft' : 'New!')),
       bannerColor: form.bannerColor || (existingJob?.bannerColor ?? 'pink'),
       description: form.description.trim() || (existingJob?.description ?? ''),
       uniqueDescription: form.description.trim() || (existingJob?.uniqueDescription ?? ''),
       shortInfo: form.description.trim() || (existingJob?.shortInfo ?? ''),
-      content: autoLinkSocialChannels((visualEditorRef.current ? visualEditorRef.current.innerHTML : form.content) || (existingJob?.content ?? '')).trim(),
-      htmlContent: autoLinkSocialChannels((visualEditorRef.current ? visualEditorRef.current.innerHTML : form.content) || (existingJob?.htmlContent ?? '')).trim(),
+      content: cleanContent,
+      htmlContent: cleanHtmlContent,
       seoTitle: form.seoTitle.trim() || form.title.trim(),
       seoKeywords: form.seoKeywords.trim() || (existingJob?.seoKeywords ?? ''),
       seoDescription: form.seoDescription.trim() || form.description.trim() || (existingJob?.seoDescription ?? ''),
@@ -5189,63 +5206,20 @@ export default function AdminDashboardPage({
       howToFill: Array.isArray(form.howToFill) ? form.howToFill.map(s => s.trim()).filter(Boolean) : (existingJob?.howToFill || []),
       importantLinks: safeLinks,
       important_links: safeLinks,
-      faqImage: (form.faqImage || form.postImage || form.bannerImage || '').trim(),
+      faqImage: resolvedImage,
       faqImageLink: (form.faqImageLink || '').trim(),
       faqImageCaption: (form.faqImageCaption || '').trim(),
-      postImage: (form.faqImage || form.postImage || form.bannerImage || '').trim(),
-      bannerImage: (form.faqImage || form.postImage || form.bannerImage || '').trim(),
-      postDate: (form.postDate && form.postDate.trim()) || existingJob?.postDate || new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' }),
-      postUpdateDate: (form.postUpdateDate && form.postUpdateDate.trim()) || (isUpdate ? new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' }) : (existingJob?.postUpdateDate || '')),
+      postImage: resolvedImage,
+      bannerImage: resolvedImage,
+      postDate: (form.postDate && form.postDate.trim()) || existingJob?.postDate || todayDateStr,
+      postUpdateDate: (form.postUpdateDate && form.postUpdateDate.trim()) || (isUpdate ? todayDateStr : (existingJob?.postUpdateDate || '')),
       updatedAt: new Date().toISOString(),
     };
 
-    const res = await onAddJob(newJob);
+    return { jobPayload, isUpdate };
+  };
 
-    // Sync "Show in Breaking News" checkbox with Breaking News list & Firestore
-    if (newJob.isBreakingNews) {
-      const postNewsItem = {
-        id: `job-news-${newJob.id}`,
-        jobId: newJob.id,
-        category: newJob.category || 'Latest Job',
-        message: newJob.title,
-        link: getJobUrl(newJob),
-        priority: 1,
-        expiry: newJob.lastDate || '',
-        active: true,
-        isFromPost: true,
-        source: 'Post Checkbox'
-      };
-      setLocalBreakingNews(prev => {
-        const filtered = (prev || []).filter(n => n.id !== postNewsItem.id && n.jobId !== newJob.id);
-        const updated = [postNewsItem, ...filtered];
-        if (onSaveBreakingNews) onSaveBreakingNews(updated);
-        try {
-          localStorage.setItem('career_diary_breaking_news', JSON.stringify(updated));
-        } catch (_) {}
-        return updated;
-      });
-    } else {
-      setLocalBreakingNews(prev => {
-        const updated = (prev || []).filter(n => n.id !== `job-news-${newJob.id}` && n.jobId !== newJob.id);
-        if (onSaveBreakingNews) onSaveBreakingNews(updated);
-        try {
-          localStorage.setItem('career_diary_breaking_news', JSON.stringify(updated));
-        } catch (_) {}
-        return updated;
-      });
-    }
-
-    if (res && res.success === false) {
-      if (res.queued) {
-        showToast(`⚠️ Firestore quota exhausted — post "${newJob.title}" saved locally & queued for auto-retry! It will sync automatically when quota resets.`, 'info');
-      } else {
-        showToast(`⚠️ Note: Post is saved locally, but Firestore sync error: ${res.error?.message || res.error}`, 'info');
-      }
-    } else if (isUpdate) {
-      showToast(`🔄 Post "${newJob.title}" updated successfully!`, 'success');
-    } else {
-      showToast('🎉 Post published successfully! It is now LIVE on Career Diary.', 'success');
-    }
+  const resetPostFormToDashboard = (filterStatus = null) => {
     setEditingJobId(null);
     setForm({ ...EMPTY_FORM });
     setIsCustomBadge(false);
@@ -5253,140 +5227,99 @@ export default function AdminDashboardPage({
       visualEditorRef.current.innerHTML = '';
     }
     setActiveSection('dashboard');
+    if (filterStatus) {
+      setStatusFilter(filterStatus);
+      setCurrentPage(1);
+    }
+  };
+
+  const handlePublish = async () => {
+    if (isSavingJobRef.current) return;
+    if (!form.title.trim()) {
+      showToast('Post Title is required!', 'error');
+      return;
+    }
+
+    isSavingJobRef.current = true;
+    setIsSavingJob(true);
+    try {
+      const { jobPayload: newJob, isUpdate } = buildJobPayloadFromForm('Published');
+      const res = await onAddJob(newJob);
+
+      // Sync "Show in Breaking News" checkbox with Breaking News list & Firestore
+      if (newJob.isBreakingNews) {
+        const postNewsItem = {
+          id: `job-news-${newJob.id}`,
+          jobId: newJob.id,
+          category: newJob.category || 'Latest Job',
+          message: newJob.title,
+          link: getJobUrl(newJob),
+          priority: 1,
+          expiry: newJob.lastDate || '',
+          active: true,
+          isFromPost: true,
+          source: 'Post Checkbox'
+        };
+        setLocalBreakingNews(prev => {
+          const filtered = (prev || []).filter(n => n.id !== postNewsItem.id && n.jobId !== newJob.id);
+          const updated = [postNewsItem, ...filtered];
+          if (onSaveBreakingNews) onSaveBreakingNews(updated);
+          try {
+            localStorage.setItem('career_diary_breaking_news', JSON.stringify(updated));
+          } catch (_) {}
+          return updated;
+        });
+      } else {
+        setLocalBreakingNews(prev => {
+          const updated = (prev || []).filter(n => n.id !== `job-news-${newJob.id}` && n.jobId !== newJob.id);
+          if (onSaveBreakingNews) onSaveBreakingNews(updated);
+          try {
+            localStorage.setItem('career_diary_breaking_news', JSON.stringify(updated));
+          } catch (_) {}
+          return updated;
+        });
+      }
+
+      if (res && res.success === false) {
+        if (res.queued) {
+          showToast(`⚠️ Firestore quota exhausted — post "${newJob.title}" saved locally & queued for auto-retry! It will sync automatically when quota resets.`, 'info');
+        } else {
+          showToast(`⚠️ Note: Post is saved locally, but Firestore sync error: ${res.error?.message || res.error}`, 'info');
+        }
+      } else if (isUpdate) {
+        showToast(`🔄 Post "${newJob.title}" updated successfully!`, 'success');
+      } else {
+        showToast('🎉 Post published successfully! It is now LIVE on Career Diary.', 'success');
+      }
+      resetPostFormToDashboard();
+    } finally {
+      isSavingJobRef.current = false;
+      setIsSavingJob(false);
+    }
   };
 
   const handleSaveDraft = async () => {
+    if (isSavingJobRef.current) return;
     if (!form.title.trim()) {
       showToast('⚠️ Please enter a Post Title before saving as draft!', 'error');
       return;
     }
 
-    const editorHtml = visualEditorRef.current ? visualEditorRef.current.innerHTML : form.content;
-    const isUpdate = Boolean(editingJobId);
-
-    const baseSlug = cleanSlug(form.slug || form.title);
-    const normalizeStr = s => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const cleanFormTitle = normalizeStr(form.title);
-
-    const existingJob = jobs.find(j => 
-      (editingJobId && (j.id === editingJobId || cleanSlug(j.id) === cleanSlug(editingJobId))) ||
-      (baseSlug && cleanSlug(j.id) === baseSlug) ||
-      (form.title && j.title && j.title.trim().toLowerCase() === form.title.trim().toLowerCase()) ||
-      (cleanFormTitle && j.title && normalizeStr(j.title) === cleanFormTitle)
-    );
-
-    const isExplicitEdit = Boolean(editingJobId);
-    const finalSlug = cleanSlug(existingJob?.id || baseSlug) || `draft-${Date.now()}`;
-
-    const safeDates = sanitizeMetaRecord({
-      ...(isExplicitEdit ? {} : sanitizeMetaRecord(existingJob?.importantDates || existingJob?.important_dates || {})),
-      ...sanitizeMetaRecord(form.importantDates || {}),
-      ...(form.appStart ? { applyStart: form.appStart.trim() } : {}),
-      ...(form.lastDate ? { lastDate: form.lastDate.trim() } : {}),
-      ...(form.examDate ? { examDate: form.examDate.trim() } : {}),
-    });
-    const safeFees = sanitizeMetaRecord({
-      ...(isExplicitEdit ? {} : sanitizeMetaRecord(existingJob?.applicationFee || existingJob?.application_fee || {})),
-      ...sanitizeMetaRecord(form.applicationFee || {}),
-      ...(form.feeGen ? { General: form.feeGen.trim() } : {}),
-      ...(form.feeSc ? { 'SC / ST': form.feeSc.trim() } : {}),
-    });
-    const safeAge = sanitizeMetaRecord({
-      ...(isExplicitEdit ? {} : sanitizeMetaRecord(existingJob?.ageLimit || existingJob?.age_limits || {})),
-      ...sanitizeMetaRecord(form.ageLimit || {}),
-      ...(form.minAge ? { 'Minimum Age': form.minAge.trim() } : {}),
-      ...(form.maxAge ? { 'Maximum Age': form.maxAge.trim() } : {}),
-    });
-    const safeLinks = sanitizeMetaRecord({
-      ...(isExplicitEdit ? {} : sanitizeMetaRecord(existingJob?.importantLinks || existingJob?.important_links || {})),
-      ...sanitizeMetaRecord(form.importantLinks || {}),
-      ...(form.applyUrl ? { 'Apply Online': form.applyUrl.trim() } : {}),
-      ...(form.notificationUrl ? { 'Download Official Notification PDF': form.notificationUrl.trim() } : {}),
-      ...(form.officialUrl ? { 'Official Website': form.officialUrl.trim() } : {}),
-      'Join Telegram Channel': 'https://t.me/careerdiary',
-      'Join WhatsApp Channel': 'https://whatsapp.com/channel/0029Va4bvoj6rsQxfA1Pzx2u'
-    });
-
-    const draftJob = {
-      ...(existingJob || {}),
-      id: finalSlug,
-      slug: finalSlug,
-      title: form.title.trim(),
-      status: 'Draft',
-      category: form.category || (existingJob ? existingJob.category : 'LATEST JOB'),
-      secondaryCategories: form.secondaryCategories || existingJob?.secondaryCategories || [],
-      additionalCategories: form.secondaryCategories || existingJob?.additionalCategories || [],
-      organization: form.organization.trim() || (existingJob ? existingJob.organization : 'Career Diary Alert'),
-      vacancies: form.totalPosts.trim() || form.vacancies.trim() || (existingJob ? existingJob.vacancies : 'Various'),
-      totalPosts: form.totalPosts.trim() || form.vacancies.trim() || (existingJob ? existingJob.totalPosts : 'Various'),
-      displayOrder: Number(form.displayOrder) || (existingJob?.displayOrder ?? 0),
-      featured: Boolean(form.featured || form.isFeatured),
-      isFeatured: Boolean(form.featured || form.isFeatured),
-      isTopCard: Boolean(form.featured || form.isFeatured),
-      isTopForm: Boolean(form.isTopForm),
-      isLatestUpdate: Boolean(form.isLatestUpdate),
-      isLatest: Boolean(form.isLatestUpdate),
-      isBreakingNews: Boolean(form.isBreakingNews),
-      featuredOrder: Number(form.featuredOrder) || (existingJob?.featuredOrder ?? 0),
-      latestOrder: Number(form.latestOrder) || (existingJob?.latestOrder ?? 0),
-      lastDate: form.lastDate.trim() || (existingJob?.lastDate ?? ''),
-      appLast: form.lastDate.trim() || (existingJob?.appLast ?? ''),
-      appStart: form.appStart.trim() || (existingJob?.appStart ?? ''),
-      badge: form.badge !== undefined ? form.badge : (existingJob?.badge ?? 'Draft'),
-      bannerColor: form.bannerColor || (existingJob?.bannerColor ?? 'pink'),
-      description: form.description.trim() || (existingJob?.description ?? ''),
-      uniqueDescription: form.description.trim() || (existingJob?.uniqueDescription ?? ''),
-      shortInfo: form.description.trim() || (existingJob?.shortInfo ?? ''),
-      content: autoLinkSocialChannels(editorHtml || form.content.trim() || '').trim(),
-      htmlContent: autoLinkSocialChannels(editorHtml || form.content.trim() || '').trim(),
-      seoTitle: form.seoTitle.trim() || form.title.trim(),
-      seoKeywords: form.seoKeywords.trim() || (existingJob?.seoKeywords ?? ''),
-      seoDescription: form.seoDescription.trim() || form.description.trim() || (existingJob?.seoDescription ?? ''),
-      applyUrl: form.applyUrl.trim() || (existingJob?.applyUrl ?? ''),
-      notificationUrl: form.notificationUrl.trim() || (existingJob?.notificationUrl ?? ''),
-      notificationPdfData: (form.notificationPdfData || existingJob?.notificationPdfData || '').trim(),
-      officialUrl: form.officialUrl.trim() || (existingJob?.officialUrl ?? ''),
-      state: form.state.trim() || (existingJob?.state ?? 'All India'),
-      feeGen: form.feeGen.trim() || (existingJob?.feeGen ?? '₹100'),
-      feeSc: form.feeSc.trim() || (existingJob?.feeSc ?? '₹0'),
-      minAge: form.minAge.trim() || (existingJob?.minAge ?? '18 Years'),
-      maxAge: form.maxAge.trim() || (existingJob?.maxAge ?? '37 Years'),
-      qualification: form.qualification.trim() || (existingJob?.qualification ?? 'As per notification'),
-      importantDates: safeDates,
-      important_dates: safeDates,
-      applicationFee: safeFees,
-      application_fee: safeFees,
-      ageLimit: safeAge,
-      age_limits: safeAge,
-      selectionProcess: Array.isArray(form.selectionProcess) ? form.selectionProcess.map(s => s.trim()).filter(Boolean) : (existingJob?.selectionProcess || []),
-      howToFill: Array.isArray(form.howToFill) ? form.howToFill.map(s => s.trim()).filter(Boolean) : (existingJob?.howToFill || []),
-      importantLinks: safeLinks,
-      important_links: safeLinks,
-      faqImage: (form.faqImage || form.postImage || form.bannerImage || '').trim(),
-      faqImageLink: (form.faqImageLink || '').trim(),
-      faqImageCaption: (form.faqImageCaption || '').trim(),
-      postImage: (form.faqImage || form.postImage || form.bannerImage || '').trim(),
-      bannerImage: (form.faqImage || form.postImage || form.bannerImage || '').trim(),
-      postDate: (form.postDate && form.postDate.trim()) || existingJob?.postDate || new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' }),
-      postUpdateDate: (form.postUpdateDate && form.postUpdateDate.trim()) || (existingJob ? new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' }) : ''),
-      updatedAt: new Date().toISOString(),
-    };
-
-    const res = await onAddJob(draftJob);
-    if (res && res.success === false) {
-      showToast(`⚠️ Note: Draft saved locally, but Firestore warning: ${res.error?.message || res.error}`, 'info');
-    } else {
-      showToast('💾 Post saved as Draft! It will remain hidden from visitors until published.', 'success');
+    isSavingJobRef.current = true;
+    setIsSavingJob(true);
+    try {
+      const { jobPayload: draftJob } = buildJobPayloadFromForm('Draft');
+      const res = await onAddJob(draftJob);
+      if (res && res.success === false) {
+        showToast(`⚠️ Note: Draft saved locally, but Firestore warning: ${res.error?.message || res.error}`, 'info');
+      } else {
+        showToast('💾 Post saved as Draft! It will remain hidden from visitors until published.', 'success');
+      }
+      resetPostFormToDashboard('draft');
+    } finally {
+      isSavingJobRef.current = false;
+      setIsSavingJob(false);
     }
-    setEditingJobId(null);
-    setForm({ ...EMPTY_FORM });
-    setIsCustomBadge(false);
-    if (visualEditorRef.current) {
-      visualEditorRef.current.innerHTML = '';
-    }
-    setActiveSection('dashboard');
-    setStatusFilter('draft');
-    setCurrentPage(1);
   };
 
   // ── Sarkari Guide Import Section ──────────────────────────
@@ -9500,9 +9433,6 @@ export default function AdminDashboardPage({
 
   // ── Dashboard Overview Section ──
   const renderDashboard = () => {
-    const publishedCount = jobs.filter(j => j.status !== 'Draft' && j.status !== 'draft').length;
-    const draftCount = jobs.filter(j => j.status === 'Draft' || j.status === 'draft').length;
-
     // Pagination calculations
     const totalItems = filteredJobs.length;
     const pageSize = itemsPerPage === 'all' ? (totalItems || 1) : Number(itemsPerPage);
@@ -10379,14 +10309,14 @@ export default function AdminDashboardPage({
           </p>
         </div>
         <div style={{ display: 'flex', gap: '10px' }}>
-          <button className="btn btn-outline btn-sm" onClick={() => { setEditingJobId(null); setForm({ ...EMPTY_FORM }); setIsCustomBadge(false); setActiveSection('dashboard'); }} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '8px', cursor: 'pointer' }}>
+          <button type="button" className="btn btn-outline btn-sm" disabled={isSavingJob} onClick={() => { setEditingJobId(null); setForm({ ...EMPTY_FORM }); setIsCustomBadge(false); setActiveSection('dashboard'); }} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '8px', cursor: isSavingJob ? 'not-allowed' : 'pointer', opacity: isSavingJob ? 0.65 : 1 }}>
             <X size={14} /> Cancel
           </button>
-          <button onClick={handleSaveDraft} style={{ background: '#f59e0b', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 18px', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.9rem' }}>
-            <Save size={14} /> Save Draft
+          <button type="button" disabled={isSavingJob} onClick={handleSaveDraft} style={{ background: '#f59e0b', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 18px', fontWeight: 700, cursor: isSavingJob ? 'not-allowed' : 'pointer', opacity: isSavingJob ? 0.7 : 1, display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.9rem' }}>
+            <Save size={14} /> {isSavingJob ? 'Saving...' : 'Save Draft'}
           </button>
-          <button onClick={handlePublish} style={{ background: editingJobId ? '#2563eb' : '#10b981', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 20px', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.9rem', boxShadow: editingJobId ? '0 2px 6px rgba(37, 99, 235, 0.3)' : '0 2px 6px rgba(16, 185, 129, 0.3)' }}>
-            <UploadCloud size={16} /> {editingJobId ? 'Update Post' : 'Publish Post'}
+          <button type="button" disabled={isSavingJob} onClick={handlePublish} style={{ background: editingJobId ? '#2563eb' : '#10b981', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 20px', fontWeight: 700, cursor: isSavingJob ? 'not-allowed' : 'pointer', opacity: isSavingJob ? 0.7 : 1, display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.9rem', boxShadow: editingJobId ? '0 2px 6px rgba(37, 99, 235, 0.3)' : '0 2px 6px rgba(16, 185, 129, 0.3)' }}>
+            <UploadCloud size={16} /> {isSavingJob ? 'Saving...' : (editingJobId ? 'Update Post' : 'Publish Post')}
           </button>
         </div>
       </div>
@@ -12270,18 +12200,20 @@ export default function AdminDashboardPage({
           <button
             type="button"
             className="btn btn-outline btn-sm"
+            disabled={isSavingJob}
             onClick={() => {
               setEditingJobId(null);
               setForm({ ...EMPTY_FORM });
               setIsCustomBadge(false);
               setActiveSection('dashboard');
             }}
-            style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '9px 18px', borderRadius: '8px', cursor: 'pointer', fontSize: '0.88rem' }}
+            style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '9px 18px', borderRadius: '8px', cursor: isSavingJob ? 'not-allowed' : 'pointer', opacity: isSavingJob ? 0.65 : 1, fontSize: '0.88rem' }}
           >
             <X size={15} /> Cancel
           </button>
           <button
             type="button"
+            disabled={isSavingJob}
             onClick={handleSaveDraft}
             style={{
               background: '#f59e0b',
@@ -12290,7 +12222,8 @@ export default function AdminDashboardPage({
               borderRadius: '8px',
               padding: '9px 20px',
               fontWeight: 700,
-              cursor: 'pointer',
+              cursor: isSavingJob ? 'not-allowed' : 'pointer',
+              opacity: isSavingJob ? 0.7 : 1,
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
@@ -12298,10 +12231,11 @@ export default function AdminDashboardPage({
               boxShadow: '0 2px 6px rgba(245, 158, 11, 0.3)'
             }}
           >
-            <Save size={15} /> Save Draft
+            <Save size={15} /> {isSavingJob ? 'Saving...' : 'Save Draft'}
           </button>
           <button
             type="button"
+            disabled={isSavingJob}
             onClick={handlePublish}
             style={{
               background: editingJobId ? '#2563eb' : '#10b981',
@@ -12310,7 +12244,8 @@ export default function AdminDashboardPage({
               borderRadius: '8px',
               padding: '9px 22px',
               fontWeight: 700,
-              cursor: 'pointer',
+              cursor: isSavingJob ? 'not-allowed' : 'pointer',
+              opacity: isSavingJob ? 0.7 : 1,
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
@@ -12318,7 +12253,7 @@ export default function AdminDashboardPage({
               boxShadow: editingJobId ? '0 2px 6px rgba(37, 99, 235, 0.3)' : '0 2px 6px rgba(16, 185, 129, 0.3)'
             }}
           >
-            <UploadCloud size={16} /> {editingJobId ? 'Update Post' : 'Publish Post'}
+            <UploadCloud size={16} /> {isSavingJob ? 'Saving...' : (editingJobId ? 'Update Post' : 'Publish Post')}
           </button>
         </div>
       </div>

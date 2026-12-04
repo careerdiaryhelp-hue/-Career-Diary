@@ -66,96 +66,93 @@ export function summarizeJobForList(job) {
   };
 }
 
+function shouldSkipNonJobPost(post) {
+  if (!post || !post.title) return true;
+  const rawId = String(post.id || post.slug || '');
+  return Boolean(
+    post.isTestSeries ||
+    post.isChunk ||
+    post.isPyq ||
+    rawId.startsWith('ts_') ||
+    rawId.startsWith('pyq_') ||
+    rawId.startsWith('settings_') ||
+    rawId.startsWith('ca_')
+  );
+}
+
+function resolvePostTimestamp(post) {
+  let _ts = 0;
+  if (post.updatedAt) {
+    const parsed = new Date(post.updatedAt).getTime();
+    if (!isNaN(parsed) && parsed > 0) _ts = parsed;
+  }
+  if (_ts === 0 && post.postDate) {
+    const parsed = new Date(post.postDate).getTime();
+    if (!isNaN(parsed) && parsed > 0) _ts = parsed;
+  }
+  if (_ts === 0 && post._ts) {
+    const parsed = Number(post._ts);
+    if (!isNaN(parsed) && parsed > 0) _ts = parsed;
+  }
+  return _ts;
+}
+
 export function mergeAndSortJobs(primaryPosts = [], fallbackPosts = []) {
   const normalize = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const seenIds = new Set();
+  const seenIdToIndex = new Map();
   const seenTitles = new Set();
   const merged = [];
 
   // 1. Process primary posts first (user edits & Firestore take highest priority)
   for (const post of primaryPosts) {
-    if (!post || !post.title) continue;
-    const rawId = String(post.id || post.slug || '');
-    if (
-      post.isTestSeries ||
-      post.isChunk ||
-      post.isPyq ||
-      rawId.startsWith('ts_') ||
-      rawId.startsWith('pyq_') ||
-      rawId.startsWith('settings_') ||
-      rawId.startsWith('ca_')
-    ) {
-      continue;
-    }
+    if (shouldSkipNonJobPost(post)) continue;
     const safeId = post._safeId || (post.id && cleanJobId(post.id)) || (post.slug && cleanJobId(post.slug)) || cleanJobId(post.title);
     const normTitle = post._normTitle || normalize(post.title);
+    const _ts = resolvePostTimestamp(post);
 
-    seenIds.add(safeId);
-    if (normTitle) seenTitles.add(normTitle);
-    
-    let _ts = 0;
-    if (post.updatedAt) {
-      const parsed = new Date(post.updatedAt).getTime();
-      if (!isNaN(parsed) && parsed > 0) _ts = parsed;
-    }
-    if (_ts === 0 && post.postDate) {
-      const parsed = new Date(post.postDate).getTime();
-      if (!isNaN(parsed) && parsed > 0) _ts = parsed;
-    }
-    if (_ts === 0 && post._ts) {
-      const parsed = Number(post._ts);
-      if (!isNaN(parsed) && parsed > 0) _ts = parsed;
-    }
-
-    merged.push({
+    const normalizedPost = {
       ...post,
-      id: safeId,
-      slug: safeId,
+      id: safeId || post.id,
+      slug: safeId || post.slug || post.id,
       _safeId: safeId,
       _normTitle: normTitle,
       _ts
-    });
+    };
+
+    // Deduplicate overlapping primary sources (e.g., localStorage drafts + Firestore snapshot)
+    if (safeId && seenIdToIndex.has(safeId)) {
+      const existingIdx = seenIdToIndex.get(safeId);
+      const existing = merged[existingIdx];
+      if (_ts > (existing?._ts || 0)) {
+        merged[existingIdx] = normalizedPost;
+      }
+      if (normTitle) seenTitles.add(normTitle);
+      continue;
+    }
+
+    if (safeId) {
+      seenIds.add(safeId);
+      seenIdToIndex.set(safeId, merged.length);
+    }
+    if (normTitle) seenTitles.add(normTitle);
+    merged.push(normalizedPost);
   }
 
   // 2. Add fallback posts if not already present by ID or normalized title
   for (const post of fallbackPosts) {
-    if (!post || !post.title) continue;
-    const rawId = String(post.id || post.slug || '');
-    if (
-      post.isTestSeries ||
-      post.isChunk ||
-      post.isPyq ||
-      rawId.startsWith('ts_') ||
-      rawId.startsWith('pyq_') ||
-      rawId.startsWith('settings_') ||
-      rawId.startsWith('ca_')
-    ) {
-      continue;
-    }
+    if (shouldSkipNonJobPost(post)) continue;
     const safeId = post._safeId || (post.id && cleanJobId(post.id)) || (post.slug && cleanJobId(post.slug)) || cleanJobId(post.title);
     const normTitle = post._normTitle || normalize(post.title);
 
-    if (seenIds.has(safeId) || (normTitle && seenTitles.has(normTitle))) {
+    if ((safeId && seenIds.has(safeId)) || (normTitle && seenTitles.has(normTitle))) {
       continue;
     }
 
-    seenIds.add(safeId);
+    if (safeId) seenIds.add(safeId);
     if (normTitle) seenTitles.add(normTitle);
 
-    let _ts = 0;
-    if (post.updatedAt) {
-      const parsed = new Date(post.updatedAt).getTime();
-      if (!isNaN(parsed) && parsed > 0) _ts = parsed;
-    }
-    if (_ts === 0 && post.postDate) {
-      const parsed = new Date(post.postDate).getTime();
-      if (!isNaN(parsed) && parsed > 0) _ts = parsed;
-    }
-    if (_ts === 0 && post._ts) {
-      const parsed = Number(post._ts);
-      if (!isNaN(parsed) && parsed > 0) _ts = parsed;
-    }
-
+    const _ts = resolvePostTimestamp(post);
     merged.push({ ...post, _ts, _safeId: safeId, _normTitle: normTitle });
   }
 

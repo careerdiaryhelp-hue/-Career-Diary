@@ -422,7 +422,7 @@ export function subscribeToFirestoreJobs(onUpdate, onError, maxJobs = 150, inclu
             data.title &&
             (includeDrafts || (data.status !== 'Draft' && data.status !== 'draft'))
           ) {
-            posts.push(data);
+            posts.push({ id: docId, slug: data.slug || docId, ...data });
           }
         });
         onUpdate(posts);
@@ -757,7 +757,7 @@ export function subscribeToTopForms(onUpdate) {
             data.status !== 'Draft' &&
             data.status !== 'draft'
           ) {
-            posts.push(data);
+            posts.push({ id: docId, slug: data.slug || docId, ...data });
           }
         });
         onUpdate(posts);

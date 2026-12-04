@@ -114,12 +114,30 @@ export default function AdminPage() {
     // Subscribe to Firestore jobs and load static jobs
     let active = true;
 
+    const parseUpdatedTs = (item) => {
+      if (!item) return 0;
+      const rawTs = item.updatedAt || item.postDate || item._ts;
+      const t = rawTs ? new Date(rawTs).getTime() : 0;
+      return !isNaN(t) && t > 0 ? t : 0;
+    };
+
     const getLocalDrafts = () => {
       try {
         const raw = localStorage.getItem('career_diary_admin_drafts');
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) return parsed;
+          if (Array.isArray(parsed)) {
+            const seen = new Map();
+            for (const item of parsed) {
+              if (!item || !item.title) continue;
+              const sid = cleanJobId(item.id || item.slug || item.title);
+              const existing = seen.get(sid);
+              if (!existing || parseUpdatedTs(item) > parseUpdatedTs(existing)) {
+                seen.set(sid, { ...item, id: sid || item.id, slug: sid || item.slug || item.id });
+              }
+            }
+            return Array.from(seen.values());
+          }
         }
       } catch (_) {}
       return [];
@@ -136,8 +154,33 @@ export default function AdminPage() {
       (firestorePosts) => {
         if (Array.isArray(firestorePosts) && firestorePosts.length > 0) {
           const currentDrafts = getLocalDrafts();
+          const fsBySafeId = new Map();
+          firestorePosts.forEach((p) => {
+            const sid = cleanJobId(p?.id || p?.slug || p?.title || '');
+            if (sid) fsBySafeId.set(sid, p);
+          });
+
+          // Remove stale local drafts that Firestore confirms have already been published more recently
+          let draftsChanged = false;
+          const reconciledDrafts = currentDrafts.filter((draft) => {
+            const sid = cleanJobId(draft?.id || draft?.slug || draft?.title || '');
+            const fsMatch = sid ? fsBySafeId.get(sid) : null;
+            if (fsMatch && fsMatch.status !== 'Draft' && fsMatch.status !== 'draft') {
+              if (parseUpdatedTs(fsMatch) >= parseUpdatedTs(draft)) {
+                draftsChanged = true;
+                return false;
+              }
+            }
+            return true;
+          });
+          if (draftsChanged) {
+            try {
+              localStorage.setItem('career_diary_admin_drafts', JSON.stringify(reconciledDrafts));
+            } catch (_) {}
+          }
+
           getInitialJobs().then(staticJobs => {
-            if (active) setJobs(() => mergeAndSortJobs([...currentDrafts, ...firestorePosts], staticJobs));
+            if (active) setJobs(() => mergeAndSortJobs([...reconciledDrafts, ...firestorePosts], staticJobs));
           });
         }
       },
@@ -175,8 +218,10 @@ export default function AdminPage() {
 
   const handleAddJob = async (newJob) => {
     const rawId = newJob.id || newJob.slug || newJob.title || '';
-    const safeId = cleanJobId(rawId);
-    const { _ts, _safeId, _normTitle, ...cleanJob } = newJob;
+    const { _ts, _safeId, _normTitle, _previousId, ...cleanJob } = newJob;
+    const isDraft = cleanJob.status === 'Draft' || cleanJob.status === 'draft';
+    const safeId = cleanJobId(rawId) || (isDraft ? `draft-${Date.now()}` : '');
+    const prevSafeId = _previousId ? cleanJobId(_previousId) : '';
     const nowIso = new Date().toISOString();
     const sanitizedJob = {
       ...cleanJob,
@@ -185,12 +230,21 @@ export default function AdminPage() {
       updatedAt: nowIso
     };
 
-    const isDraft = sanitizedJob.status === 'Draft' || sanitizedJob.status === 'draft';
+    const matchesTargetId = (item) => {
+      if (!item) return false;
+      const itemSafeId = cleanJobId(item.id || item.slug || '');
+      return (
+        item.id === safeId ||
+        item.id === newJob.id ||
+        (safeId && itemSafeId === safeId) ||
+        Boolean(prevSafeId && (item.id === _previousId || itemSafeId === prevSafeId))
+      );
+    };
 
     // Keep drafts synchronized in localStorage as reliable offline/persistent backup
     try {
       const storedDrafts = JSON.parse(localStorage.getItem('career_diary_admin_drafts') || '[]');
-      const filteredDrafts = storedDrafts.filter(d => d.id !== safeId && d.id !== newJob.id);
+      const filteredDrafts = (Array.isArray(storedDrafts) ? storedDrafts : []).filter(d => !matchesTargetId(d));
       if (isDraft) {
         localStorage.setItem('career_diary_admin_drafts', JSON.stringify([sanitizedJob, ...filteredDrafts]));
       } else {
@@ -201,7 +255,7 @@ export default function AdminPage() {
     }
 
     setJobs((prevJobs) => {
-      const filtered = prevJobs.filter(j => j.id !== safeId && j.id !== newJob.id);
+      const filtered = prevJobs.filter(j => !matchesTargetId(j));
       return mergeAndSortJobs([sanitizedJob, ...filtered], []);
     });
 
@@ -214,6 +268,9 @@ export default function AdminPage() {
           queued: Boolean(res?.queued),
         };
       }
+      if (prevSafeId && safeId && prevSafeId !== safeId) {
+        await deleteJobFromFirestore(prevSafeId).catch(() => {});
+      }
       clearLiveJobsBrowserCache();
       return { success: true, cleanId: res.cleanId || safeId };
     } catch (err) {
@@ -224,12 +281,17 @@ export default function AdminPage() {
 
   const handleDeleteJob = async (id) => {
     const safeId = cleanJobId(id);
+    const isDeletedTarget = (item) => {
+      if (!item) return false;
+      const itemSafeId = cleanJobId(item.id || item.slug || '');
+      return item.id === id || item.id === safeId || (safeId && itemSafeId === safeId);
+    };
     try {
       const storedDrafts = JSON.parse(localStorage.getItem('career_diary_admin_drafts') || '[]');
-      const filteredDrafts = storedDrafts.filter(d => d.id !== id && d.id !== safeId);
+      const filteredDrafts = (Array.isArray(storedDrafts) ? storedDrafts : []).filter(d => !isDeletedTarget(d));
       localStorage.setItem('career_diary_admin_drafts', JSON.stringify(filteredDrafts));
     } catch (_) {}
-    setJobs(jobs.filter(j => j.id !== id && j.id !== safeId));
+    setJobs(prevJobs => prevJobs.filter(j => !isDeletedTarget(j)));
     try {
       await deleteJobFromFirestore(safeId || id);
       clearLiveJobsBrowserCache();
