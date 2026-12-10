@@ -14,7 +14,7 @@ import AdminLoginModal from './AdminLoginModal';
 import { DisplayAd, Dis2Ad, SidebarAd } from './AdSenseBanner';
 import { mergeAndSortJobs } from '../utils/jobsService';
 import { getInitialJobs } from '../data/initialJobs';
-import { subscribeToFirestoreJobs, subscribeToBreakingNews, cleanJobId } from '../firebase';
+import { subscribeToFirestoreJobs, subscribeToBreakingNews, subscribeToFeaturedCards, cleanJobId } from '../firebase';
 import {
   isResult,
   isAnswerKey,
@@ -28,7 +28,7 @@ import {
   getJobUrl
 } from '../data/categoryHelpers';
 
-export default function HomeClient({ initialJobs = [], initialNews = [] }) {
+export default function HomeClient({ initialJobs = [], initialNews = [], initialFeaturedCards = null }) {
   const [jobs, setJobs] = useState(initialJobs);
 
   const [currentCategory, setCurrentCategory] = useState('all');
@@ -37,6 +37,7 @@ export default function HomeClient({ initialJobs = [], initialNews = [] }) {
   const [isPostModalOpen, setIsPostModalOpen] = useState(false);
   const [showAdminLogin, setShowAdminLogin] = useState(false);
   const [breakingNews, setBreakingNews] = useState(initialNews);
+  const [featuredCards, setFeaturedCards] = useState(initialFeaturedCards);
 
   useEffect(() => {
     let active = true;
@@ -55,6 +56,13 @@ export default function HomeClient({ initialJobs = [], initialNews = [] }) {
         const parsedNews = JSON.parse(cachedNews);
         if (Array.isArray(parsedNews) && parsedNews.length > 0) {
           setBreakingNews(parsedNews);
+        }
+      }
+      const cachedFeatured = localStorage.getItem('careerdiary_featured_cards') || sessionStorage.getItem('careerdiary_featured_cards');
+      if (cachedFeatured) {
+        const parsedFeatured = JSON.parse(cachedFeatured);
+        if (Array.isArray(parsedFeatured) && parsedFeatured.length > 0) {
+          setFeaturedCards(parsedFeatured);
         }
       }
     } catch (_) {}
@@ -125,15 +133,51 @@ export default function HomeClient({ initialJobs = [], initialNews = [] }) {
             }).catch(() => {});
           }).catch(() => {});
         });
+
+      // 4. Fetch fresh Featured Top Cards (8 slots) from /api/featured-cards
+      fetch('/api/featured-cards', isAdminUser ? { cache: 'no-store' } : undefined)
+        .then(res => res.ok ? res.json() : Promise.reject())
+        .then(slotsData => {
+          if (!active || !Array.isArray(slotsData)) return;
+          if (slotsData.length > 0) {
+            try {
+              localStorage.setItem('careerdiary_featured_cards', JSON.stringify(slotsData));
+              sessionStorage.setItem('careerdiary_featured_cards', JSON.stringify(slotsData));
+            } catch (_) {}
+            setFeaturedCards(slotsData);
+          } else {
+            try {
+              localStorage.removeItem('careerdiary_featured_cards');
+              sessionStorage.removeItem('careerdiary_featured_cards');
+            } catch (_) {}
+            setFeaturedCards(null);
+          }
+        })
+        .catch(() => {
+          import('../firebase').then(({ fetchFeaturedCardsServer }) => {
+            fetchFeaturedCardsServer(isAdminUser).then(slotsData => {
+              if (active) {
+                setFeaturedCards(Array.isArray(slotsData) && slotsData.length > 0 ? slotsData : null);
+              }
+            }).catch(() => {});
+          }).catch(() => {});
+        });
     }
 
-    // 4. Admin Real-time Listener (for live preview while editing in admin dashboard)
+    // 5. Admin Real-time Listener (for live preview while editing in admin dashboard)
     let unsubNews = null;
     let unsubJobs = null;
+    let unsubFeatured = null;
     if (isAdminUser) {
       unsubNews = subscribeToBreakingNews((newsData) => {
         if (active && Array.isArray(newsData) && newsData.length > 0) {
           setBreakingNews(newsData);
+        }
+      });
+
+      unsubFeatured = subscribeToFeaturedCards((slotsData) => {
+        if (active) {
+          setFeaturedCards(Array.isArray(slotsData) && slotsData.length > 0 ? slotsData : null);
         }
       });
 
@@ -146,13 +190,14 @@ export default function HomeClient({ initialJobs = [], initialNews = [] }) {
           } catch (_) {}
           setJobs(prev => mergeAndSortJobs(firestorePosts, prev));
         }
-      }, (err) => console.warn(err), 150);
+      }, (err) => console.warn(err), 1200);
     }
 
     return () => {
       active = false;
       if (typeof unsubNews === 'function') unsubNews();
       if (typeof unsubJobs === 'function') unsubJobs();
+      if (typeof unsubFeatured === 'function') unsubFeatured();
     };
   }, [initialJobs]);
 
@@ -243,6 +288,7 @@ export default function HomeClient({ initialJobs = [], initialNews = [] }) {
         {currentCategory === 'all' && !searchQuery && currentStateFilter === 'all' && (
           <HighlightsGrid
             jobs={filteredJobs}
+            featuredCards={featuredCards}
             currentStateFilter={currentStateFilter}
             setCurrentStateFilter={setCurrentStateFilter}
             onSelectJob={(id) => {

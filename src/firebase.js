@@ -197,10 +197,13 @@ export function clearLiveJobsBrowserCache() {
     localStorage.removeItem('careerdiary_live_jobs');
     localStorage.removeItem('careerdiary_top_forms_ts');
     localStorage.removeItem('careerdiary_top_forms');
+    localStorage.removeItem('careerdiary_featured_cards');
+    localStorage.removeItem('careerdiary_featured_cards_ts');
   } catch (_) {}
   try {
     sessionStorage.removeItem('careerdiary_live_jobs');
     sessionStorage.removeItem('careerdiary_top_forms');
+    sessionStorage.removeItem('careerdiary_featured_cards');
   } catch (_) {}
 }
 
@@ -390,6 +393,70 @@ export async function saveBreakingNewsToFirestore(items) {
   }
 }
 
+// Real-time listener for Firestore Featured Top Cards (8 slots) (client-side only)
+export function subscribeToFeaturedCards(onUpdate) {
+  if (typeof window === 'undefined') return () => {};
+  let unsubPublic = null;
+  let active = true;
+
+  getClientDb().then(async (db) => {
+    if (!db || !active) return;
+    try {
+      const { doc, onSnapshot } = await import('firebase/firestore');
+      const publicRef = doc(db, 'jobs', 'settings_featuredCards');
+      unsubPublic = onSnapshot(publicRef, (snapshot) => {
+        if (!active) return;
+        if (snapshot.exists()) {
+          const data = snapshot.data();
+          if (Array.isArray(data.slots) && data.slots.length > 0) {
+            onUpdate(data.slots);
+            return;
+          }
+        }
+        onUpdate(null);
+      }, () => {});
+    } catch (e) {
+      console.warn('Could not subscribe to featured cards:', e);
+    }
+  });
+
+  return () => {
+    active = false;
+    if (typeof unsubPublic === 'function') unsubPublic();
+  };
+}
+
+// Save Featured Top Cards 8-slot array to Firestore (client-side only)
+export async function saveFeaturedCardsToFirestore(slots) {
+  try {
+    const db = await getClientDb();
+    if (!db) throw new Error('Firestore is only available in browser');
+    const { doc, setDoc } = await import('firebase/firestore');
+
+    const publicRef = doc(db, 'jobs', 'settings_featuredCards');
+    const safeSlots = Array.isArray(slots) ? slots : [];
+    await setDoc(publicRef, sanitizeFirestoreData({
+      id: 'settings_featuredCards',
+      slots: safeSlots,
+      updatedAt: new Date().toISOString(),
+      isSystemDoc: true,
+    }));
+
+    featuredCardsCache = {
+      data: safeSlots.length > 0 ? safeSlots : null,
+      timestamp: Date.now(),
+      hasLoaded: true,
+    };
+    memoryCache.data = null;
+    memoryCache.timestamp = 0;
+    clearLiveJobsBrowserCache();
+    return { success: true };
+  } catch (error) {
+    console.error('Error saving featured cards:', error);
+    return { success: false, error };
+  }
+}
+
 // Real-time listener for Firestore jobs (client-side only)
 export function subscribeToFirestoreJobs(onUpdate, onError, maxJobs = 150, includeDrafts = false) {
   if (typeof window === 'undefined') return () => {};
@@ -481,6 +548,12 @@ let breakingNewsCache = {
   timestamp: 0,
 };
 
+let featuredCardsCache = {
+  data: null,
+  timestamp: 0,
+  hasLoaded: false,
+};
+
 let topFormsCache = {
   data: [],
   timestamp: 0,
@@ -493,12 +566,74 @@ const FIRESTORE_LIST_FIELDS = [
   'shortInfo', 'description', 'uniqueDescription', 'officialUrl', 'notificationUrl',
   'applyUrl', 'importantDates', 'important_dates', 'applicationFee', 'ageLimit',
   'vacancyDetails', 'importantLinks', 'important_links', 'isLatest', 'isLatestUpdate', 'latestOrder',
-  'isFeatured', 'isTopCard', 'featured', 'featuredOrder', 'bannerColor', 'status', 'isBreakingNews', 'isTopForm',
+  'isFeatured', 'isTopCard', 'featured', 'featuredOrder', 'featuredSlot',
+  'link', 'url', 'permalink', 'isExternal', 'directLink',
+  'bannerColor', 'status', 'isBreakingNews', 'isTopForm',
   'aliases', 'howToFill', 'faqImage', 'faqImageLink', 'postImage', 'bannerImage'
 ];
 const MASK_QUERY = FIRESTORE_LIST_FIELDS.map(f => `mask.fieldPaths=${encodeURIComponent(f)}`).join('&');
 
 let pendingFetch = null;
+
+function isValidJobListDoc(doc) {
+  return Boolean(
+    doc &&
+    doc.id &&
+    !doc.id.startsWith('settings_') &&
+    !doc.id.startsWith('ca_') &&
+    !doc.id.startsWith('ts_') &&
+    !doc.id.startsWith('pyq_') &&
+    !doc.isTestSeries &&
+    !doc.isChunk &&
+    !doc.isPyq &&
+    !doc.isCurrentAffairs &&
+    doc.title &&
+    doc.status !== 'Draft' &&
+    doc.status !== 'draft'
+  );
+}
+
+async function runFirestoreJobsQuery(structuredQuery, forceFresh = false) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  const url = `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents:runQuery`;
+
+  const fetchOpts = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ structuredQuery }),
+    signal: controller.signal,
+  };
+  if (forceFresh) {
+    fetchOpts.cache = 'no-store';
+  } else {
+    fetchOpts.cf = { cacheTtl: 120, cacheEverything: true };
+  }
+
+  try {
+    const res = await fetch(url, fetchOpts);
+    clearTimeout(timeoutId);
+
+    if (res.status === 429 || res.status === 403) {
+      return { quotaExceeded: true, docs: [] };
+    }
+    if (!res.ok) {
+      throw new Error(`Firestore REST error: ${res.statusText}`);
+    }
+    const data = await res.json();
+    if (!Array.isArray(data)) {
+      return { quotaExceeded: false, docs: [] };
+    }
+    const docs = data
+      .filter(item => item && item.document)
+      .map(item => parseFirestoreDoc(item.document))
+      .filter(isValidJobListDoc);
+    return { quotaExceeded: false, docs };
+  } catch (err) {
+    clearTimeout(timeoutId);
+    throw err;
+  }
+}
 
 // Fetch all jobs once (fast REST fetch with 2-minute memory cache, quota backoff, and concurrency lock)
 export async function fetchFirestoreJobsOnce(forceFresh = false) {
@@ -516,65 +651,48 @@ export async function fetchFirestoreJobsOnce(forceFresh = false) {
 
   pendingFetch = (async () => {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
-      const url = `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents:runQuery`;
-      
-      const queryBody = {
-        structuredQuery: {
-          from: [{ collectionId: 'jobs' }],
-          orderBy: [{ field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' }],
-          limit: 50,
-          select: { fields: FIRESTORE_LIST_FIELDS.map(f => ({ fieldPath: f })) }
-        }
+      const selectFields = { fields: FIRESTORE_LIST_FIELDS.map(f => ({ fieldPath: f })) };
+
+      // Run recent jobs query (limit 200 so ts_*/ca_* chunks do not crowd out real jobs)
+      // plus dedicated featured jobs query (ensures all featured posts always stay synced).
+      const recentQuery = {
+        from: [{ collectionId: 'jobs' }],
+        orderBy: [{ field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' }],
+        limit: 200,
+        select: selectFields,
+      };
+      const featuredQuery = {
+        from: [{ collectionId: 'jobs' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'isFeatured' },
+            op: 'EQUAL',
+            value: { booleanValue: true },
+          },
+        },
+        limit: 50,
+        select: selectFields,
       };
 
-      const fetchOpts = { 
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(queryBody),
-        signal: controller.signal, 
-      };
-      if (forceFresh) {
-        fetchOpts.cache = 'no-store';
-      } else {
-        fetchOpts.cf = { cacheTtl: 120, cacheEverything: true };
-      }
+      const [recentResult, featuredResult] = await Promise.all([
+        runFirestoreJobsQuery(recentQuery, forceFresh),
+        runFirestoreJobsQuery(featuredQuery, forceFresh).catch(() => ({ quotaExceeded: false, docs: [] })),
+      ]);
 
-      const res = await fetch(url, fetchOpts);
-      clearTimeout(timeoutId);
-
-      if (res.status === 429 || res.status === 403) {
-        // Firebase daily quota reached - back off for 1 hour to prevent resource limits error
+      if (recentResult.quotaExceeded || featuredResult.quotaExceeded) {
         memoryCache.quotaExceededUntil = Date.now() + (60 * 60 * 1000);
         console.warn('Firebase Firestore quota exceeded (429). Using static data fallback for 60m.');
         return memoryCache.data || [];
       }
 
-      if (!res.ok) {
-        throw new Error(`Firestore REST error: ${res.statusText}`);
+      const byId = new Map();
+      for (const doc of [...recentResult.docs, ...featuredResult.docs]) {
+        if (doc && doc.id && !byId.has(doc.id)) {
+          byId.set(doc.id, doc);
+        }
       }
-      const data = await res.json();
-      if (!Array.isArray(data)) {
-        return memoryCache.data || [];
-      }
-      
-      const parsed = data
-        .filter(item => item && item.document)
-        .map(item => parseFirestoreDoc(item.document))
-        .filter(doc => doc && doc.id &&
-          !doc.id.startsWith('settings_') &&
-          !doc.id.startsWith('ca_') &&
-          !doc.id.startsWith('ts_') &&
-          !doc.id.startsWith('pyq_') &&
-          !doc.isTestSeries &&
-          !doc.isChunk &&
-          !doc.isPyq &&
-          !doc.isCurrentAffairs &&
-          doc.title &&
-          doc.status !== 'Draft' &&
-          doc.status !== 'draft');
-        
+      const parsed = Array.from(byId.values());
+
       memoryCache = {
         data: parsed,
         timestamp: Date.now(),
@@ -670,6 +788,43 @@ export async function fetchBreakingNewsServer() {
   } catch (e) {}
 
   return breakingNewsCache.data;
+}
+
+// Fetch Featured Top Cards 8-slot configuration from Firestore REST (1 read, 30s cache)
+export async function fetchFeaturedCardsServer(forceFresh = false) {
+  const now = Date.now();
+  if (!forceFresh && featuredCardsCache.hasLoaded && (now - featuredCardsCache.timestamp < 30000)) {
+    return featuredCardsCache.data;
+  }
+  if (now < memoryCache.quotaExceededUntil) {
+    return featuredCardsCache.data;
+  }
+  try {
+    const fetchOpts = forceFresh
+      ? { cache: 'no-store' }
+      : { cf: { cacheTtl: 30, cacheEverything: true } };
+    const res = await fetch(
+      `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_featuredCards`,
+      fetchOpts
+    );
+    if (res.status === 429) {
+      memoryCache.quotaExceededUntil = Date.now() + (60 * 60 * 1000);
+      return featuredCardsCache.data;
+    }
+    if (res.status === 404) {
+      featuredCardsCache = { data: null, timestamp: now, hasLoaded: true };
+      return null;
+    }
+    if (res.ok) {
+      const data = await res.json();
+      const doc = parseFirestoreDoc(data);
+      const slots = Array.isArray(doc.slots) && doc.slots.length > 0 ? doc.slots : null;
+      featuredCardsCache = { data: slots, timestamp: now, hasLoaded: true };
+      return slots;
+    }
+  } catch (e) {}
+
+  return featuredCardsCache.data;
 }
 
 // Fetch jobs marked with isTopForm: true directly from Firestore REST (with 2-minute memory cache)

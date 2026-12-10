@@ -56,14 +56,208 @@ export function summarizeJobForList(job) {
     pinned: !!job.pinned,
     displayOrder: job.displayOrder || 0,
     latestOrder: job.latestOrder || 0,
-    featuredOrder: job.featuredOrder || 0,
+    featuredOrder: Number.isFinite(Number(job.featuredOrder)) && job.featuredOrder !== null && job.featuredOrder !== '' ? Number(job.featuredOrder) : 0,
+    featuredSlot: typeof job.featuredSlot === 'number' && Number.isFinite(job.featuredSlot) ? job.featuredSlot : null,
     order: job.order || 0,
+    link: job.link || '',
+    url: job.url || '',
+    permalink: job.permalink || '',
+    isExternal: !!job.isExternal,
+    directLink: job.directLink || '',
     state: job.state || 'All India',
     status: job.status || 'Active Notification',
     shortInfo: job.shortInfo || '',
     importantDates: job.importantDates || null,
     secondaryCategories: job.secondaryCategories || [],
   };
+}
+
+export const TOP_ONLINE_FORM_CARD = {
+  id: 'top-online-forms',
+  slug: 'top-online-forms',
+  title: 'Top Online Form\nJob List 2026',
+  link: '/top-online-form-list',
+  url: '/top-online-form-list',
+  isStatic: true,
+};
+
+// Exact 8 card colors matching src/index.css (.bg-box-*) so Admin and Live always match
+export const TOP_CARD_COLORS = [
+  { className: 'bg-box-redorange', name: 'Pink (Slot 1)', bg: '#e31e5c', text: '#ffffff' },
+  { className: 'bg-box-forestgreen', name: 'Blue (Slot 2)', bg: '#0056b3', text: '#ffffff' },
+  { className: 'bg-box-magentapink', name: 'Green (Slot 3)', bg: '#147f2c', text: '#ffffff' },
+  { className: 'bg-box-purple', name: 'Purple (Slot 4)', bg: '#d600ff', text: '#ffffff' },
+  { className: 'bg-box-vividblue', name: 'Orange (Slot 5)', bg: '#f2471c', text: '#ffffff' },
+  { className: 'bg-box-olive', name: 'Teal (Slot 6)', bg: '#007a75', text: '#ffffff' },
+  { className: 'bg-box-deepblue', name: 'Dark-Red (Slot 7)', bg: '#a9000b', text: '#ffffff' },
+  { className: 'bg-box-orange', name: 'Crimson (Slot 8)', bg: '#cc0052', text: '#ffffff' },
+];
+
+/**
+ * Shared 8-slot Top Cards resolver used by BOTH Admin Dashboard and Live Homepage (HighlightsGrid)
+ * so both always display the exact same 8 posts in the exact same slot positions without duplicates.
+ */
+export function resolveFeaturedSlots(jobs = [], featuredSlotsConfig = null, slotCount = 8) {
+  const safeList = Array.isArray(jobs) ? jobs : [];
+  const draftIds = new Set();
+  const validJobs = [];
+  const jobsById = new Map();
+
+  for (const job of safeList) {
+    if (!job || !job.title) continue;
+    if (shouldSkipNonJobPost(job)) continue;
+    const sid = cleanJobId(job.id || job.slug || job.title);
+    const slugId = job.slug ? cleanJobId(job.slug) : '';
+    if (job.status === 'Draft' || job.status === 'draft') {
+      if (sid) draftIds.add(sid);
+      if (slugId) draftIds.add(slugId);
+      continue;
+    }
+    const titleLower = String(job.title).toLowerCase().trim();
+    if (titleLower === 'test' || titleLower.startsWith('test')) continue;
+
+    validJobs.push(job);
+    if (sid && !jobsById.has(sid)) jobsById.set(sid, job);
+    if (slugId && !jobsById.has(slugId)) jobsById.set(slugId, job);
+  }
+
+  const slots = new Array(slotCount).fill(null);
+  const usedIds = new Set();
+
+  const getKey = (item) => {
+    if (!item) return '';
+    if (item.isStatic || item.id === 'top-online-forms') return 'top-online-forms';
+    return cleanJobId(item.id || item.slug || item.title);
+  };
+
+  const placeInSlot = (idx, item) => {
+    const key = getKey(item);
+    if (!key || usedIds.has(key)) return false;
+    slots[idx] = item;
+    usedIds.add(key);
+    return true;
+  };
+
+  // 1. Honor explicit 8-slot configuration from settings_featuredCards if present
+  if (Array.isArray(featuredSlotsConfig) && featuredSlotsConfig.length > 0) {
+    for (let idx = 0; idx < slotCount; idx++) {
+      const entry = featuredSlotsConfig.find(s => s && Number(s.slotIndex) === idx) ?? featuredSlotsConfig[idx];
+      if (!entry || (!entry.id && !entry.title)) continue;
+
+      if (entry.id === 'top-online-forms' || entry.isStatic) {
+        placeInSlot(idx, { ...TOP_ONLINE_FORM_CARD, title: entry.title || TOP_ONLINE_FORM_CARD.title });
+        continue;
+      }
+
+      const sid = cleanJobId(entry.id || entry.slug || entry.title);
+      if (!sid || usedIds.has(sid) || draftIds.has(sid)) continue;
+
+      const liveMatch = jobsById.get(sid);
+      if (liveMatch) {
+        placeInSlot(idx, {
+          ...liveMatch,
+          link: liveMatch.link || entry.link || '',
+          url: liveMatch.url || entry.url || '',
+        });
+      } else {
+        placeInSlot(idx, {
+          ...entry,
+          id: entry.id || sid,
+          slug: entry.slug || sid,
+        });
+      }
+    }
+  }
+
+  // 2. Deterministic fallback for unset slots (or before settings_featuredCards is saved)
+  const explicitFeatured = validJobs.filter(j => Boolean(j.isFeatured || j.isTopCard || j.featured));
+  const hasExplicitConfig = Array.isArray(featuredSlotsConfig) && featuredSlotsConfig.length > 0;
+
+  if (!hasExplicitConfig) {
+    // First place posts explicitly assigned to slots #2-#8 (featuredOrder/featuredSlot in 1..7)
+    for (let idx = 1; idx < slotCount; idx++) {
+      if (slots[idx]) continue;
+      const match = explicitFeatured.find(j => {
+        const key = getKey(j);
+        if (!key || usedIds.has(key)) return false;
+        const explicitSlot = (typeof j.featuredSlot === 'number' && Number.isFinite(j.featuredSlot))
+          ? j.featuredSlot
+          : Number(j.featuredOrder);
+        return explicitSlot === idx;
+      });
+      if (match) placeInSlot(idx, match);
+    }
+
+    // Place slot #1 (prefer explicit featuredSlot === 0, else newest unassigned featuredOrder === 0)
+    if (!slots[0]) {
+      const explicitZero = explicitFeatured.find(j => {
+        const key = getKey(j);
+        return key && !usedIds.has(key) && j.featuredSlot === 0;
+      });
+      const defaultZero = explicitZero || explicitFeatured.find(j => {
+        const key = getKey(j);
+        if (!key || usedIds.has(key)) return false;
+        const ord = Number(j.featuredOrder);
+        return !ord || ord === 0;
+      });
+      if (defaultZero) placeInSlot(0, defaultZero);
+    }
+  }
+
+  // 3. Fill any remaining empty slots from remaining featured jobs (newest first), then published jobs
+  for (let idx = 0; idx < slotCount; idx++) {
+    if (slots[idx]) continue;
+    const nextFeatured = explicitFeatured.find(j => {
+      const key = getKey(j);
+      return key && !usedIds.has(key);
+    });
+    if (nextFeatured) {
+      placeInSlot(idx, nextFeatured);
+      continue;
+    }
+    const nextPublished = validJobs.find(j => {
+      const key = getKey(j);
+      return key && !usedIds.has(key);
+    });
+    if (nextPublished) placeInSlot(idx, nextPublished);
+  }
+
+  return slots.filter(Boolean);
+}
+
+/**
+ * Serializes an 8-slot array into a lightweight payload suitable for jobs/settings_featuredCards.
+ */
+export function buildFeaturedSlotsPayload(slots = [], slotCount = 8) {
+  return Array.from({ length: slotCount }).map((_, idx) => {
+    const item = slots[idx];
+    if (!item) return { slotIndex: idx, id: '', title: '' };
+    if (item.id === 'top-online-forms' || item.isStatic) {
+      return {
+        slotIndex: idx,
+        id: 'top-online-forms',
+        slug: 'top-online-forms',
+        title: item.title || TOP_ONLINE_FORM_CARD.title,
+        link: item.link || TOP_ONLINE_FORM_CARD.link,
+        url: item.url || TOP_ONLINE_FORM_CARD.url,
+        isStatic: true,
+      };
+    }
+    const safeId = cleanJobId(item.id || item.slug || item.title);
+    return {
+      slotIndex: idx,
+      id: safeId || item.id,
+      slug: safeId || item.slug || item.id,
+      title: item.title || '',
+      category: item.category || 'LATEST JOB',
+      link: item.link || '',
+      url: item.url || '',
+      permalink: item.permalink || '',
+      isExternal: !!item.isExternal,
+      directLink: item.directLink || '',
+      isCustomFeatured: Boolean(item.link || item.url),
+    };
+  });
 }
 
 function shouldSkipNonJobPost(post) {

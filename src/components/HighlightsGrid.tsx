@@ -1,51 +1,32 @@
 'use client';
 import React, { useMemo } from 'react';
 import { getJobUrl } from '../data/categoryHelpers.js';
+import { resolveFeaturedSlots, TOP_CARD_COLORS } from '../utils/jobsService.js';
 
 export default function HighlightsGrid({
   jobs = [],
+  featuredCards = null,
   onSelectJob,
   ...rest
 }: any = {}) {
-  const topItems = useMemo(() => {
-    if (!jobs || jobs.length === 0) return [];
+  const topItems = useMemo(
+    () => resolveFeaturedSlots(jobs, featuredCards, 8),
+    [jobs, featuredCards]
+  );
 
-    const featuredJobs = jobs.filter(j => Boolean(j.isFeatured || j.isTopCard || j.featured));
-    
-    let selectedJobs = [];
-    if (featuredJobs.length > 0) {
-      const sorted = [...featuredJobs].sort((a, b) => {
-        const orderA = a.featuredOrder ?? a.displayOrder ?? 999;
-        const orderB = b.featuredOrder ?? b.displayOrder ?? 999;
-        return orderA - orderB;
-      });
-      selectedJobs = sorted.slice(0, 7);
-    } else {
-      selectedJobs = jobs.slice(0, 7);
+  const getCardHref = (item: any) => {
+    if (!item) return '/';
+    if (item.isStatic && item.link) return item.link;
+    const customLink = item.link || item.url;
+    if (
+      customLink &&
+      typeof customLink === 'string' &&
+      (customLink.startsWith('http://') || customLink.startsWith('https://') || customLink.startsWith('/'))
+    ) {
+      return customLink;
     }
-    
-    // Inject "Top Online Form" precisely at index 3 (4th box) to match 8-box design
-    const finalGrid = [...selectedJobs];
-    finalGrid.splice(3, 0, {
-      id: 'top-online-forms',
-      title: 'Top Online Form\nJob List 2026',
-      link: '/top-online-form-list',
-      isStatic: true
-    });
-    
-    return finalGrid;
-  }, [jobs]);
-  
-  const boxColors = [
-    'bg-box-redorange',   // #e31e5c
-    'bg-box-forestgreen', // #0056b3
-    'bg-box-magentapink', // #147f2c
-    'bg-box-purple',      // #d600ff (Top Form)
-    'bg-box-vividblue',   // #f2471c
-    'bg-box-olive',       // #007a75
-    'bg-box-deepblue',    // #a9000b
-    'bg-box-orange',      // #cc0052
-  ];
+    return getJobUrl(item);
+  };
 
   return (
     <section className="featured-highlights-section">
@@ -53,11 +34,11 @@ export default function HighlightsGrid({
         <div className="top-banners-grid">
           {topItems.map((item, index) => (
             <a
-              key={item.id}
-              href={item.isStatic ? item.link : getJobUrl(item)}
+              key={item.id || index}
+              href={getCardHref(item)}
               target="_blank"
               rel="noopener noreferrer"
-              className={`banner-card ${boxColors[index % boxColors.length]}`}
+              className={`banner-card ${TOP_CARD_COLORS[index % TOP_CARD_COLORS.length].className}`}
               style={{ textDecoration: 'none', display: 'flex' }}
             >
               <div className="banner-title" style={{ whiteSpace: 'pre-wrap' }}>{item.title}</div>

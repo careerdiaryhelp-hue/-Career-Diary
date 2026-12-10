@@ -49,8 +49,14 @@ const __dirname = path.dirname(__filename);
       pinned: !!job.pinned,
       displayOrder: job.displayOrder || 0,
       latestOrder: job.latestOrder || 0,
-      featuredOrder: job.featuredOrder || 0,
+      featuredOrder: Number.isFinite(Number(job.featuredOrder)) && job.featuredOrder !== null && job.featuredOrder !== '' ? Number(job.featuredOrder) : 0,
+      featuredSlot: typeof job.featuredSlot === 'number' && Number.isFinite(job.featuredSlot) ? job.featuredSlot : null,
       order: job.order || 0,
+      link: job.link || '',
+      url: job.url || '',
+      permalink: job.permalink || '',
+      isExternal: !!job.isExternal,
+      directLink: job.directLink || '',
       state: job.state || 'All India',
       status: job.status || 'Active Notification',
       shortInfo: job.shortInfo || '',
@@ -131,35 +137,32 @@ const __dirname = path.dirname(__filename);
 
   let firestoreJobs = [];
   try {
-    const res = await fetch('https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents:runQuery', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: 'jobs' }],
-          orderBy: [{ field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' }],
-          limit: 100
-        }
-      })
-    });
-    if (res.ok) {
-      const data = await res.json();
-      function parseVal(val) {
-        if (!val) return null;
-        if ('stringValue' in val) return val.stringValue;
-        if ('integerValue' in val) return Number(val.integerValue);
-        if ('doubleValue' in val) return Number(val.doubleValue);
-        if ('booleanValue' in val) return val.booleanValue;
-        if ('timestampValue' in val) return val.timestampValue;
-        if ('arrayValue' in val) return (val.arrayValue.values || []).map(parseVal);
-        if ('mapValue' in val) {
-          const r = {};
-          for (const [k, v] of Object.entries(val.mapValue.fields || {})) r[k] = parseVal(v);
-          return r;
-        }
-        return null;
+    function parseVal(val) {
+      if (!val) return null;
+      if ('stringValue' in val) return val.stringValue;
+      if ('integerValue' in val) return Number(val.integerValue);
+      if ('doubleValue' in val) return Number(val.doubleValue);
+      if ('booleanValue' in val) return val.booleanValue;
+      if ('timestampValue' in val) return val.timestampValue;
+      if ('arrayValue' in val) return (val.arrayValue.values || []).map(parseVal);
+      if ('mapValue' in val) {
+        const r = {};
+        for (const [k, v] of Object.entries(val.mapValue.fields || {})) r[k] = parseVal(v);
+        return r;
       }
-      firestoreJobs = data
+      return null;
+    }
+
+    const parseQueryDocs = async (structuredQuery) => {
+      const res = await fetch('https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents:runQuery', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ structuredQuery })
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      if (!Array.isArray(data)) return [];
+      return data
         .filter(item => item && item.document && item.document.fields)
         .map(item => {
           const doc = item.document;
@@ -167,9 +170,47 @@ const __dirname = path.dirname(__filename);
           for (const [k, v] of Object.entries(doc.fields || {})) fields[k] = parseVal(v);
           const id = doc.name.split('/').pop();
           return { id, ...fields };
-        });
-      console.log(`Fetched ${firestoreJobs.length} full live jobs from Firestore for precomputation.`);
+        })
+        .filter(doc =>
+          doc &&
+          doc.id &&
+          !doc.id.startsWith('settings_') &&
+          !doc.id.startsWith('ca_') &&
+          !doc.id.startsWith('ts_') &&
+          !doc.id.startsWith('pyq_') &&
+          !doc.isTestSeries &&
+          !doc.isChunk &&
+          !doc.isPyq &&
+          !doc.isCurrentAffairs &&
+          doc.title
+        );
+    };
+
+    const [recentDocs, featuredDocs] = await Promise.all([
+      parseQueryDocs({
+        from: [{ collectionId: 'jobs' }],
+        orderBy: [{ field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' }],
+        limit: 500
+      }),
+      parseQueryDocs({
+        from: [{ collectionId: 'jobs' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'isFeatured' },
+            op: 'EQUAL',
+            value: { booleanValue: true }
+          }
+        },
+        limit: 50
+      })
+    ]);
+
+    const byId = new Map();
+    for (const doc of [...recentDocs, ...featuredDocs]) {
+      if (!byId.has(doc.id)) byId.set(doc.id, doc);
     }
+    firestoreJobs = Array.from(byId.values());
+    console.log(`Fetched ${firestoreJobs.length} full live jobs from Firestore for precomputation.`);
   } catch (err) {
     console.warn("Could not fetch full Firestore jobs, falling back to fetchFirestoreJobsOnce:", err?.message || err);
     try {

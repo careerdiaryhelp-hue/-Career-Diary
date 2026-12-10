@@ -1,10 +1,10 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import AdminDashboardPage from '../../views/AdminDashboardPage';
 import AdminLoginPage from '../../views/AdminLoginPage';
 import { getInitialJobs } from '../../data/initialJobs';
-import { mergeAndSortJobs } from '../../utils/jobsService';
+import { mergeAndSortJobs, buildFeaturedSlotsPayload } from '../../utils/jobsService';
 import {
   publishJobToFirestore,
   deleteJobFromFirestore,
@@ -12,6 +12,8 @@ import {
   cleanJobId,
   subscribeToBreakingNews,
   saveBreakingNewsToFirestore,
+  subscribeToFeaturedCards,
+  saveFeaturedCardsToFirestore,
   retryPendingSaves,
   clearLiveJobsBrowserCache
 } from '../../firebase';
@@ -34,6 +36,8 @@ export default function AdminPage() {
   const [jobs, setJobs] = useState([]);
   const [categories, setCategories] = useState(DEFAULT_CATEGORIES);
   const [breakingNews, setBreakingNews] = useState([]);
+  const [featuredCards, setFeaturedCards] = useState(null);
+  const featuredCardsRef = useRef(null);
 
   useEffect(() => {
     document.body.classList.add('admin-active');
@@ -195,6 +199,14 @@ export default function AdminPage() {
       }
     });
 
+    const unsubFeatured = subscribeToFeaturedCards((slotsData) => {
+      if (active) {
+        const normalized = Array.isArray(slotsData) && slotsData.length > 0 ? slotsData : null;
+        featuredCardsRef.current = normalized;
+        setFeaturedCards(normalized);
+      }
+    });
+
     // Retry any pending Firestore saves that failed due to quota errors
     retryPendingSaves().catch(() => {});
 
@@ -202,6 +214,7 @@ export default function AdminPage() {
       active = false;
       if (typeof unsubscribe === 'function') unsubscribe();
       if (typeof unsubNews === 'function') unsubNews();
+      if (typeof unsubFeatured === 'function') unsubFeatured();
     };
   }, []);
 
@@ -216,9 +229,21 @@ export default function AdminPage() {
     window.location.href = '/';
   };
 
+  const handleSaveFeaturedCards = async (slots) => {
+    const normalized = Array.isArray(slots) && slots.length > 0 ? slots : null;
+    featuredCardsRef.current = normalized;
+    setFeaturedCards(normalized);
+    try {
+      return await saveFeaturedCardsToFirestore(slots || []);
+    } catch (e) {
+      console.error('Error saving featured cards:', e);
+      return { success: false, error: e };
+    }
+  };
+
   const handleAddJob = async (newJob) => {
     const rawId = newJob.id || newJob.slug || newJob.title || '';
-    const { _ts, _safeId, _normTitle, _previousId, ...cleanJob } = newJob;
+    const { _ts, _safeId, _normTitle, _previousId, _skipFeaturedSync, ...cleanJob } = newJob;
     const isDraft = cleanJob.status === 'Draft' || cleanJob.status === 'draft';
     const safeId = cleanJobId(rawId) || (isDraft ? `draft-${Date.now()}` : '');
     const prevSafeId = _previousId ? cleanJobId(_previousId) : '';
@@ -271,6 +296,46 @@ export default function AdminPage() {
       if (prevSafeId && safeId && prevSafeId !== safeId) {
         await deleteJobFromFirestore(prevSafeId).catch(() => {});
       }
+
+      // Keep settings_featuredCards synchronized when featured flags change outside Top Cards Manager
+      if (!_skipFeaturedSync && Array.isArray(featuredCardsRef.current) && featuredCardsRef.current.length > 0) {
+        const curSlots = Array.from({ length: 8 }).map((_, idx) => {
+          const found = featuredCardsRef.current.find(s => s && Number(s.slotIndex) === idx) ?? featuredCardsRef.current[idx];
+          return found ? { ...found, slotIndex: idx } : { slotIndex: idx, id: '', title: '' };
+        });
+        const existingIdx = curSlots.findIndex(s => {
+          const sId = cleanJobId(s?.id || s?.slug || '');
+          return Boolean(sId && (sId === safeId || (prevSafeId && sId === prevSafeId)));
+        });
+        const isPublishedFeatured = !isDraft && Boolean(sanitizedJob.featured || sanitizedJob.isFeatured || sanitizedJob.isTopCard);
+        let changed = false;
+
+        if (!isPublishedFeatured) {
+          if (existingIdx !== -1) {
+            curSlots[existingIdx] = { slotIndex: existingIdx, id: '', title: '' };
+            changed = true;
+          }
+        } else {
+          const requestedSlot =
+            typeof sanitizedJob.featuredSlot === 'number' && sanitizedJob.featuredSlot >= 0 && sanitizedJob.featuredSlot < 8
+              ? sanitizedJob.featuredSlot
+              : (existingIdx !== -1
+                  ? existingIdx
+                  : (Number.isFinite(Number(sanitizedJob.featuredOrder)) && Number(sanitizedJob.featuredOrder) >= 0 && Number(sanitizedJob.featuredOrder) < 8
+                      ? Number(sanitizedJob.featuredOrder)
+                      : 0));
+          if (existingIdx !== -1 && existingIdx !== requestedSlot) {
+            curSlots[existingIdx] = { slotIndex: existingIdx, id: '', title: '' };
+          }
+          curSlots[requestedSlot] = sanitizedJob;
+          changed = true;
+        }
+
+        if (changed) {
+          await handleSaveFeaturedCards(buildFeaturedSlotsPayload(curSlots, 8)).catch(() => {});
+        }
+      }
+
       clearLiveJobsBrowserCache();
       return { success: true, cleanId: res.cleanId || safeId };
     } catch (err) {
@@ -294,6 +359,19 @@ export default function AdminPage() {
     setJobs(prevJobs => prevJobs.filter(j => !isDeletedTarget(j)));
     try {
       await deleteJobFromFirestore(safeId || id);
+      if (Array.isArray(featuredCardsRef.current) && featuredCardsRef.current.length > 0) {
+        const nextSlots = featuredCardsRef.current.map((s, idx) => {
+          const sId = cleanJobId(s?.id || s?.slug || '');
+          if (sId && (sId === safeId || s?.id === id)) {
+            return { slotIndex: idx, id: '', title: '' };
+          }
+          return s;
+        });
+        const removedAny = nextSlots.some((s, idx) => s !== featuredCardsRef.current[idx]);
+        if (removedAny) {
+          await handleSaveFeaturedCards(nextSlots).catch(() => {});
+        }
+      }
       clearLiveJobsBrowserCache();
     } catch (err) {
       console.error('Firestore delete error:', err);
@@ -341,6 +419,8 @@ export default function AdminPage() {
       onSaveCategories={handleSaveCategories}
       breakingNews={breakingNews}
       onSaveBreakingNews={handleSaveBreakingNews}
+      featuredCards={featuredCards}
+      onSaveFeaturedCards={handleSaveFeaturedCards}
     />
   );
 }

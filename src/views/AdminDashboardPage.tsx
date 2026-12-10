@@ -13,6 +13,12 @@ import {
 } from '../utils/linkUtils';
 import { getJobUrl } from '../data/categoryHelpers.js';
 import {
+  TOP_CARD_COLORS,
+  TOP_ONLINE_FORM_CARD,
+  resolveFeaturedSlots,
+  buildFeaturedSlotsPayload
+} from '../utils/jobsService';
+import {
   LayoutDashboard, Layers, Megaphone, PlusSquare, FilePlus, Trash2, Search,
   LogOut, Eye, BookmarkCheck, ChevronRight, X, Save, UploadCloud, Edit3,
   Download, BarChart3, FileText, IdCard, CheckSquare, GraduationCap, Bookmark, Briefcase,
@@ -848,6 +854,8 @@ export default function AdminDashboardPage({
   onSaveCategories,
   breakingNews = [],
   onSaveBreakingNews,
+  featuredCards = null,
+  onSaveFeaturedCards,
   onBack,
   onLogout
 }: any = {}) {
@@ -1689,7 +1697,11 @@ export default function AdminDashboardPage({
       isFeatured: Boolean(job.featured || job.isFeatured),
       isLatestUpdate: Boolean(job.isLatestUpdate || job.isLatest),
       isBreakingNews: Boolean(job.isBreakingNews),
-      featuredOrder: job.featuredOrder ?? job.displayOrder ?? 0,
+      featuredOrder: (typeof job.featuredSlot === 'number' && Number.isFinite(job.featuredSlot))
+        ? job.featuredSlot
+        : (job.featuredOrder !== null && job.featuredOrder !== undefined && Number.isFinite(Number(job.featuredOrder))
+            ? Number(job.featuredOrder)
+            : 0),
       latestOrder: job.latestOrder ?? 0,
       slug: job.id || '',
       lastDate: job.lastDate || job.appLast || '',
@@ -1779,7 +1791,8 @@ export default function AdminDashboardPage({
       featured: !isCurrentlyFeatured,
       isFeatured: !isCurrentlyFeatured,
       isTopCard: !isCurrentlyFeatured,
-      featuredOrder: job.featuredOrder ?? 0,
+      featuredOrder: !isCurrentlyFeatured ? (Number.isFinite(Number(job.featuredOrder)) ? Number(job.featuredOrder) : 0) : null,
+      featuredSlot: !isCurrentlyFeatured ? (typeof job.featuredSlot === 'number' ? job.featuredSlot : 0) : null,
       updatedAt: new Date().toISOString(),
     };
     onAddJob(updatedJob);
@@ -1827,7 +1840,7 @@ export default function AdminDashboardPage({
     showToast(`✦ Ticker item "${customTickerTitle.slice(0, 30)}..." added to Latest Update!`, 'success');
   };
 
-  const handleAddCustomFeaturedCard = (e) => {
+  const handleAddCustomFeaturedCard = async (e) => {
     e?.preventDefault();
     if (!customFeaturedTitle.trim()) {
       showToast('⚠️ Please enter a title for the featured card!', 'error');
@@ -1836,6 +1849,7 @@ export default function AdminDashboardPage({
     const rawLink = customFeaturedLink.trim();
     let slug = cleanSlug(rawLink || customFeaturedTitle);
     if (!slug) slug = `featured-${Date.now()}`;
+    const targetSlot = Math.min(7, Math.max(0, Number(customFeaturedSlot) || 0));
 
     const newFeaturedJob = {
       id: slug,
@@ -1848,15 +1862,57 @@ export default function AdminDashboardPage({
       featured: true,
       isFeatured: true,
       isTopCard: true,
-      featuredOrder: Number(customFeaturedSlot),
+      featuredOrder: targetSlot,
+      featuredSlot: targetSlot,
       postDate: new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' }),
       updatedAt: new Date().toISOString(),
+      _skipFeaturedSync: true,
     };
 
-    onAddJob(newFeaturedJob);
+    const currentSlots = resolveFeaturedSlots(jobs, featuredCards, 8);
+    const prevOccupant = currentSlots[targetSlot];
+    const nextSlots = [...currentSlots];
+    const newSafeId = cleanJobId(slug);
+
+    if (
+      prevOccupant &&
+      !prevOccupant.isStatic &&
+      cleanJobId(prevOccupant.id || prevOccupant.slug || '') !== newSafeId
+    ) {
+      const usedElsewhere = nextSlots.some(
+        (s, idx) =>
+          idx !== targetSlot &&
+          s &&
+          !s.isStatic &&
+          cleanJobId(s.id || s.slug || '') === cleanJobId(prevOccupant.id || prevOccupant.slug || '')
+      );
+      if (!usedElsewhere) {
+        await onAddJob({
+          ...prevOccupant,
+          featured: false,
+          isFeatured: false,
+          isTopCard: false,
+          featuredOrder: null,
+          featuredSlot: null,
+          _skipFeaturedSync: true,
+        });
+      }
+    }
+
+    for (let i = 0; i < nextSlots.length; i++) {
+      if (i !== targetSlot && nextSlots[i] && !nextSlots[i].isStatic && cleanJobId(nextSlots[i].id || nextSlots[i].slug || '') === newSafeId) {
+        nextSlots[i] = null;
+      }
+    }
+    nextSlots[targetSlot] = newFeaturedJob;
+
+    await onAddJob(newFeaturedJob);
+    if (typeof onSaveFeaturedCards === 'function') {
+      await onSaveFeaturedCards(buildFeaturedSlotsPayload(nextSlots, 8));
+    }
     setCustomFeaturedTitle('');
     setCustomFeaturedLink('');
-    showToast(`★ Featured Card "${customFeaturedTitle.slice(0, 25)}..." assigned to Card Slot #${Number(customFeaturedSlot) + 1}!`, 'success');
+    showToast(`★ Featured Card "${customFeaturedTitle.slice(0, 25)}..." assigned to Card Slot #${targetSlot + 1}!`, 'success');
   };
 
   const handleAddCustomTopForm = (e) => {
@@ -5169,7 +5225,16 @@ export default function AdminDashboardPage({
       isLatestUpdate: Boolean(form.isLatestUpdate),
       isLatest: Boolean(form.isLatestUpdate),
       isBreakingNews: Boolean(form.isBreakingNews),
-      featuredOrder: Number(form.featuredOrder) || (existingJob?.featuredOrder ?? 0),
+      featuredOrder: (form.featured || form.isFeatured)
+        ? (form.featuredOrder !== undefined && form.featuredOrder !== '' && Number.isFinite(Number(form.featuredOrder))
+            ? Number(form.featuredOrder)
+            : (existingJob?.featuredOrder ?? 0))
+        : null,
+      featuredSlot: (form.featured || form.isFeatured)
+        ? (form.featuredOrder !== undefined && form.featuredOrder !== '' && Number.isFinite(Number(form.featuredOrder))
+            ? Number(form.featuredOrder)
+            : (typeof existingJob?.featuredSlot === 'number' ? existingJob.featuredSlot : 0))
+        : null,
       latestOrder: Number(form.latestOrder) || (existingJob?.latestOrder ?? 0),
       lastDate: form.lastDate.trim() || (existingJob?.lastDate ?? ''),
       appLast: form.lastDate.trim() || (existingJob?.appLast ?? ''),
@@ -10590,9 +10655,21 @@ export default function AdminDashboardPage({
                       <span>Featured in Homepage Top Cards</span>
                     </label>
                     {(form.featured || form.isFeatured) && (
-                      <span style={{ fontSize: '0.72rem', background: '#dbeafe', color: '#1d4ed8', padding: '2px 8px', borderRadius: '12px', fontWeight: 700 }}>
-                        ★ Featured Card Active
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <select
+                          value={Number.isFinite(Number(form.featuredOrder)) ? Number(form.featuredOrder) : 0}
+                          onChange={e => set('featuredOrder', Number(e.target.value))}
+                          title="Choose Homepage Top Card Slot"
+                          style={{ fontSize: '0.75rem', padding: '3px 8px', borderRadius: '6px', border: '1px solid #93c5fd', background: '#eff6ff', color: '#1d4ed8', fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          {TOP_CARD_COLORS.map((c, idx) => (
+                            <option key={idx} value={idx}>Slot #{idx + 1} ({c.name.split(' ')[0]})</option>
+                          ))}
+                        </select>
+                        <span style={{ fontSize: '0.72rem', background: '#dbeafe', color: '#1d4ed8', padding: '2px 8px', borderRadius: '12px', fontWeight: 700 }}>
+                          ★ Featured Card Active
+                        </span>
+                      </div>
                     )}
                   </div>
 
@@ -13125,49 +13202,131 @@ export default function AdminDashboardPage({
 
   // ── Render Featured Posts Section ──────────────────────────
   const renderFeaturedPosts = () => {
-    const explicitFeatured = jobs.filter(j => Boolean(j.isFeatured || j.isTopCard || j.featured));
-    const featuredList = explicitFeatured.length > 0
-      ? explicitFeatured
-      : jobs.filter(j => j.status !== 'Draft').slice(0, 8);
-    
-    // Exact 8 color themes matching HighlightsGrid.jsx
-    const slotColors = [
-      { name: 'Red-Orange (BPSC TRE)', bg: '#ff3300', text: '#ffffff' },
-      { name: 'Forest Green (UP Scholarship)', bg: '#006b00', text: '#ffffff' },
-      { name: 'Magenta Pink (India Post GDS)', bg: '#ef35bf', text: '#ffffff' },
-      { name: 'Vivid Blue (CTET)', bg: '#1e7fe8', text: '#ffffff' },
-      { name: 'Olive (RRB JE)', bg: '#8d9200', text: '#ffffff' },
-      { name: 'Deep Blue (Bihar STET)', bg: '#1a2fc8', text: '#ffffff' },
-      { name: 'Orange (Anganwadi)', bg: '#ff6a00', text: '#ffffff' },
-      { name: 'Maroon (UPSSSC PET)', bg: '#a80000', text: '#ffffff' },
-    ];
+    const slotColors = TOP_CARD_COLORS;
+    const resolvedSlots = resolveFeaturedSlots(jobs, featuredCards, 8);
+    const publishedSelectableJobs = jobs.filter(
+      j => j && j.title && j.status !== 'Draft' && j.status !== 'draft'
+    );
 
-    // Map 8 slots (Fill all 8 slots matching live website grid!)
-    const publishedJobs = jobs.filter(j => j.status !== 'Draft');
-    const slots = Array.from({ length: 8 }).map((_, idx) => {
-      let assigned = featuredList.find(j => Number(j.featuredOrder) === idx);
-      if (!assigned && featuredList[idx]) {
-        assigned = featuredList[idx];
+    const slots = Array.from({ length: 8 }).map((_, idx) => ({
+      slotIndex: idx,
+      colorInfo: slotColors[idx % slotColors.length],
+      job: resolvedSlots[idx] || null
+    }));
+
+    const handleSyncAllSlotsToLive = async () => {
+      const payload = buildFeaturedSlotsPayload(resolvedSlots, 8);
+      if (typeof onSaveFeaturedCards === 'function') {
+        const res = await onSaveFeaturedCards(payload);
+        if (res && res.success === false) {
+          showToast('⚠️ Could not sync Featured Top Cards to Firestore.', 'error');
+          return;
+        }
       }
-      if (!assigned) {
-        assigned = publishedJobs[idx] || null;
+      showToast('★ All 8 Top Cards synced to Live Homepage!', 'success');
+    };
+
+    const handleAssignSlot = async (slotIndex, selectedId, currentOccupant) => {
+      const nextSlots = [...resolvedSlots];
+      const prevSafeId = currentOccupant && !currentOccupant.isStatic
+        ? cleanJobId(currentOccupant.id || currentOccupant.slug || '')
+        : '';
+
+      if (!selectedId) {
+        if (currentOccupant && !currentOccupant.isStatic) {
+          await onAddJob({
+            ...currentOccupant,
+            featured: false,
+            isFeatured: false,
+            isTopCard: false,
+            featuredOrder: null,
+            featuredSlot: null,
+            _skipFeaturedSync: true,
+          });
+        }
+        nextSlots[slotIndex] = null;
+        if (typeof onSaveFeaturedCards === 'function') {
+          await onSaveFeaturedCards(buildFeaturedSlotsPayload(nextSlots, 8));
+        }
+        showToast(`Removed post from Card Slot #${slotIndex + 1}.`, 'info');
+        return;
       }
-      return {
-        slotIndex: idx,
-        colorInfo: slotColors[idx],
-        job: assigned
+
+      if (selectedId === 'top-online-forms') {
+        if (currentOccupant && !currentOccupant.isStatic) {
+          await onAddJob({
+            ...currentOccupant,
+            featured: false,
+            isFeatured: false,
+            isTopCard: false,
+            featuredOrder: null,
+            featuredSlot: null,
+            _skipFeaturedSync: true,
+          });
+        }
+        for (let i = 0; i < nextSlots.length; i++) {
+          if (i !== slotIndex && nextSlots[i]?.id === 'top-online-forms') {
+            nextSlots[i] = null;
+          }
+        }
+        nextSlots[slotIndex] = { ...TOP_ONLINE_FORM_CARD };
+        if (typeof onSaveFeaturedCards === 'function') {
+          await onSaveFeaturedCards(buildFeaturedSlotsPayload(nextSlots, 8));
+        }
+        showToast(`★ Assigned "Top Online Form Job List 2026" to Card Slot #${slotIndex + 1}!`, 'success');
+        return;
+      }
+
+      const selectedJob = jobs.find(j => j.id === selectedId || cleanJobId(j.id || j.slug || '') === cleanJobId(selectedId));
+      if (!selectedJob) return;
+      const selectedSafeId = cleanJobId(selectedJob.id || selectedJob.slug || '');
+
+      if (prevSafeId && prevSafeId !== selectedSafeId) {
+        const stillUsedElsewhere = nextSlots.some(
+          (s, idx) =>
+            idx !== slotIndex &&
+            s &&
+            !s.isStatic &&
+            cleanJobId(s.id || s.slug || '') === prevSafeId
+        );
+        if (!stillUsedElsewhere) {
+          await onAddJob({
+            ...currentOccupant,
+            featured: false,
+            isFeatured: false,
+            isTopCard: false,
+            featuredOrder: null,
+            featuredSlot: null,
+            _skipFeaturedSync: true,
+          });
+        }
+      }
+
+      for (let i = 0; i < nextSlots.length; i++) {
+        if (i !== slotIndex && nextSlots[i] && !nextSlots[i].isStatic && cleanJobId(nextSlots[i].id || nextSlots[i].slug || '') === selectedSafeId) {
+          nextSlots[i] = null;
+        }
+      }
+
+      const updatedSelected = {
+        ...selectedJob,
+        featured: true,
+        isFeatured: true,
+        isTopCard: true,
+        featuredOrder: slotIndex,
+        featuredSlot: slotIndex,
+        _skipFeaturedSync: true,
       };
-    });
+      nextSlots[slotIndex] = updatedSelected;
 
-    const searchFilteredJobs = jobs.filter(j => {
-      if (!featuredSearchQuery) return true;
-      const q = featuredSearchQuery.toLowerCase();
-      return (
-        j.title?.toLowerCase().includes(q) ||
-        j.category?.toLowerCase().includes(q) ||
-        j.id?.toLowerCase().includes(q)
-      );
-    });
+      await onAddJob(updatedSelected);
+      if (typeof onSaveFeaturedCards === 'function') {
+        await onSaveFeaturedCards(buildFeaturedSlotsPayload(nextSlots, 8));
+      }
+      showToast(`★ Assigned to Card Slot #${slotIndex + 1} & synced to Live!`, 'success');
+    };
+
+    const isExplicitlySynced = Array.isArray(featuredCards) && featuredCards.length > 0;
 
     return (
       <div style={{ maxWidth: '1400px', margin: '0 auto' }}>
@@ -13195,22 +13354,40 @@ export default function AdminDashboardPage({
                   Featured Posts / Top Cards Manager (Featured पोस्ट)
                 </h1>
                 <p style={{ margin: '4px 0 0', fontSize: '0.85rem', color: '#64748b', fontWeight: 500 }}>
-                  Edit and assign posts to the 8 prominent Top Highlight Cards on Career Diary homepage.
+                  Edit and assign posts to the 8 prominent Top Highlight Cards on Career Diary homepage (100% synced with Live).
                 </p>
               </div>
             </div>
           </div>
-          <span style={{
-            background: '#dbeafe',
-            color: '#1d4ed8',
-            border: '1px solid #93c5fd',
-            borderRadius: '20px',
-            padding: '6px 14px',
-            fontSize: '0.82rem',
-            fontWeight: 700
-          }}>
-            ★ 8 Top Banner Cards Active
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <span style={{
+              background: isExplicitlySynced ? '#dcfce7' : '#dbeafe',
+              color: isExplicitlySynced ? '#15803d' : '#1d4ed8',
+              border: `1px solid ${isExplicitlySynced ? '#86efac' : '#93c5fd'}`,
+              borderRadius: '20px',
+              padding: '6px 14px',
+              fontSize: '0.82rem',
+              fontWeight: 700
+            }}>
+              {isExplicitlySynced ? '✓ 8 Top Banner Cards Synced' : '★ 8 Top Banner Cards Active'}
+            </span>
+            <button
+              type="button"
+              onClick={handleSyncAllSlotsToLive}
+              style={{
+                background: '#2563eb',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: '20px',
+                padding: '6px 14px',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+            >
+              Sync All 8 Slots to Live
+            </button>
+          </div>
         </div>
 
         {/* Visual 8 Top Cards Slot Manager (FIRST) */}
@@ -13224,96 +13401,94 @@ export default function AdminDashboardPage({
             gridTemplateColumns: isMobile ? '1fr' : 'repeat(4, 1fr)',
             gap: '14px'
           }}>
-            {slots.map(({ slotIndex, colorInfo, job }) => (
-              <div key={slotIndex} style={{
-                background: colorInfo.bg,
-                color: colorInfo.text,
-                borderRadius: '12px',
-                padding: '16px',
-                minHeight: '140px',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-                boxShadow: '0 4px 12px rgba(0,0,0,0.12)',
-                position: 'relative'
-              }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                  <span style={{ background: 'rgba(255,255,255,0.25)', color: '#fff', fontSize: '0.7rem', fontWeight: 800, padding: '2px 8px', borderRadius: '4px', textTransform: 'uppercase' }}>
-                    Card Slot #{slotIndex + 1}
-                  </span>
-                  <span style={{ fontSize: '0.68rem', opacity: 0.85, fontWeight: 600 }}>{colorInfo.name.split(' ')[0]}</span>
-                </div>
+            {slots.map(({ slotIndex, colorInfo, job }) => {
+              const selectValue = job
+                ? (job.isStatic || job.id === 'top-online-forms' ? 'top-online-forms' : job.id)
+                : '';
+              const hasOptionInSelect =
+                !selectValue ||
+                selectValue === 'top-online-forms' ||
+                publishedSelectableJobs.some(j => j.id === selectValue);
 
-                <div style={{ fontWeight: 800, fontSize: '0.92rem', lineHeight: '1.3', flex: 1, margin: '8px 0', textShadow: '0 1px 2px rgba(0,0,0,0.3)' }}>
-                  {job ? job.title : '— Empty Card Slot —'}
-                </div>
-
-                {/* Dropdown to change post for this slot */}
-                <div style={{ marginBottom: '10px' }}>
-                  <select
-                    value={job ? job.id : ''}
-                    onChange={(e) => {
-                      const selectedId = e.target.value;
-                      if (!selectedId) {
-                        if (job) onAddJob({ ...job, featured: false, isFeatured: false, featuredOrder: null });
-                        return;
-                      }
-                      const selectedJob = jobs.find(j => j.id === selectedId);
-                      if (selectedJob) {
-                        onAddJob({
-                          ...selectedJob,
-                          featured: true,
-                          isFeatured: true,
-                          isTopCard: true,
-                          featuredOrder: slotIndex
-                        });
-                        showToast(`★ Assigned to Card Slot #${slotIndex + 1}!`, 'success');
-                      }
-                    }}
-                    style={{
-                      width: '100%',
-                      padding: '5px 8px',
-                      borderRadius: '6px',
-                      border: 'none',
-                      background: 'rgba(255,255,255,0.95)',
-                      color: '#0f172a',
-                      fontSize: '0.75rem',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      boxShadow: '0 1px 3px rgba(0,0,0,0.2)'
-                    }}
-                  >
-                    <option value="">-- Change Post for Slot #{slotIndex + 1} --</option>
-                    {jobs.map(j => (
-                      <option key={j.id} value={j.id}>{j.title}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                  {job ? (
-                    <button
-                      onClick={() => handleToggleFeatured(job)}
-                      style={{
-                        background: 'rgba(0,0,0,0.3)',
-                        color: '#ffffff',
-                        border: '1px solid rgba(255,255,255,0.4)',
-                        borderRadius: '6px',
-                        padding: '5px 12px',
-                        fontSize: '0.72rem',
-                        fontWeight: 700,
-                        cursor: 'pointer'
-                      }}>
-                      Remove
-                    </button>
-                  ) : (
-                    <span style={{ fontSize: '0.75rem', opacity: 0.9, fontStyle: 'italic' }}>
-                      Select a post from dropdown above
+              return (
+                <div key={slotIndex} style={{
+                  background: colorInfo.bg,
+                  color: colorInfo.text,
+                  borderRadius: '12px',
+                  padding: '16px',
+                  minHeight: '140px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  boxShadow: '0 4px 12px rgba(0,0,0,0.12)',
+                  position: 'relative'
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                    <span style={{ background: 'rgba(255,255,255,0.25)', color: '#fff', fontSize: '0.7rem', fontWeight: 800, padding: '2px 8px', borderRadius: '4px', textTransform: 'uppercase' }}>
+                      Card Slot #{slotIndex + 1}
                     </span>
-                  )}
+                    <span style={{ fontSize: '0.68rem', opacity: 0.85, fontWeight: 600 }}>{colorInfo.name.split(' ')[0]}</span>
+                  </div>
+
+                  <div style={{ fontWeight: 800, fontSize: '0.92rem', lineHeight: '1.3', flex: 1, margin: '8px 0', textShadow: '0 1px 2px rgba(0,0,0,0.3)' }}>
+                    {job ? job.title : '— Empty Card Slot —'}
+                  </div>
+
+                  {/* Dropdown to change post for this slot */}
+                  <div style={{ marginBottom: '10px' }}>
+                    <select
+                      value={selectValue}
+                      onChange={(e) => handleAssignSlot(slotIndex, e.target.value, job)}
+                      style={{
+                        width: '100%',
+                        padding: '5px 8px',
+                        borderRadius: '6px',
+                        border: 'none',
+                        background: 'rgba(255,255,255,0.95)',
+                        color: '#0f172a',
+                        fontSize: '0.75rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.2)'
+                      }}
+                    >
+                      <option value="">-- Change Post for Slot #{slotIndex + 1} --</option>
+                      <option value="top-online-forms">★ Top Online Form Job List 2026 (/top-online-form-list)</option>
+                      {!hasOptionInSelect && job && (
+                        <option value={selectValue}>{job.title}</option>
+                      )}
+                      {publishedSelectableJobs.map(j => (
+                        <option key={j.id} value={j.id}>{j.title}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {job ? (
+                      <button
+                        type="button"
+                        onClick={() => handleAssignSlot(slotIndex, '', job)}
+                        style={{
+                          background: 'rgba(0,0,0,0.3)',
+                          color: '#ffffff',
+                          border: '1px solid rgba(255,255,255,0.4)',
+                          borderRadius: '6px',
+                          padding: '5px 12px',
+                          fontSize: '0.72rem',
+                          fontWeight: 700,
+                          cursor: 'pointer'
+                        }}>
+                        Remove
+                      </button>
+                    ) : (
+                      <span style={{ fontSize: '0.75rem', opacity: 0.9, fontStyle: 'italic' }}>
+                        Select a post from dropdown above
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
