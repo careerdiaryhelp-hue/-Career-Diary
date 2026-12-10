@@ -15,6 +15,7 @@ import { getJobUrl } from '../data/categoryHelpers.js';
 import {
   TOP_CARD_COLORS,
   TOP_ONLINE_FORM_CARD,
+  TOP_FORM_SLOT_INDEX,
   resolveFeaturedSlots,
   buildFeaturedSlotsPayload
 } from '../utils/jobsService';
@@ -1849,7 +1850,8 @@ export default function AdminDashboardPage({
     const rawLink = customFeaturedLink.trim();
     let slug = cleanSlug(rawLink || customFeaturedTitle);
     if (!slug) slug = `featured-${Date.now()}`;
-    const targetSlot = Math.min(7, Math.max(0, Number(customFeaturedSlot) || 0));
+    const rawTarget = Math.min(7, Math.max(0, Number(customFeaturedSlot) || 0));
+    const targetSlot = rawTarget === TOP_FORM_SLOT_INDEX ? 0 : rawTarget;
 
     const newFeaturedJob = {
       id: slug,
@@ -10657,14 +10659,20 @@ export default function AdminDashboardPage({
                     {(form.featured || form.isFeatured) && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                         <select
-                          value={Number.isFinite(Number(form.featuredOrder)) ? Number(form.featuredOrder) : 0}
+                          value={
+                            Number.isFinite(Number(form.featuredOrder)) && Number(form.featuredOrder) !== TOP_FORM_SLOT_INDEX
+                              ? Number(form.featuredOrder)
+                              : 0
+                          }
                           onChange={e => set('featuredOrder', Number(e.target.value))}
                           title="Choose Homepage Top Card Slot"
                           style={{ fontSize: '0.75rem', padding: '3px 8px', borderRadius: '6px', border: '1px solid #93c5fd', background: '#eff6ff', color: '#1d4ed8', fontWeight: 700, cursor: 'pointer' }}
                         >
-                          {TOP_CARD_COLORS.map((c, idx) => (
-                            <option key={idx} value={idx}>Slot #{idx + 1} ({c.name.split(' ')[0]})</option>
-                          ))}
+                          {TOP_CARD_COLORS.map((c, idx) =>
+                            idx === TOP_FORM_SLOT_INDEX ? null : (
+                              <option key={idx} value={idx}>Slot #{idx + 1} ({c.name.split(' ')[0]})</option>
+                            )
+                          )}
                         </select>
                         <span style={{ fontSize: '0.72rem', background: '#dbeafe', color: '#1d4ed8', padding: '2px 8px', borderRadius: '12px', fontWeight: 700 }}>
                           ★ Featured Card Active
@@ -13354,7 +13362,7 @@ export default function AdminDashboardPage({
                   Featured Posts / Top Cards Manager (Featured पोस्ट)
                 </h1>
                 <p style={{ margin: '4px 0 0', fontSize: '0.85rem', color: '#64748b', fontWeight: 500 }}>
-                  Edit and assign posts to the 8 prominent Top Highlight Cards on Career Diary homepage (100% synced with Live).
+                  Manage the 7 editable highlight slots + fixed Top Online Form card (Slot #4) — 100% synced with Live.
                 </p>
               </div>
             </div>
@@ -13402,12 +13410,59 @@ export default function AdminDashboardPage({
             gap: '14px'
           }}>
             {slots.map(({ slotIndex, colorInfo, job }) => {
-              const selectValue = job
-                ? (job.isStatic || job.id === 'top-online-forms' ? 'top-online-forms' : job.id)
-                : '';
+              if (slotIndex === TOP_FORM_SLOT_INDEX) {
+                return (
+                  <div key={slotIndex} style={{
+                    background: colorInfo.bg,
+                    color: colorInfo.text,
+                    borderRadius: '12px',
+                    padding: '16px',
+                    minHeight: '140px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    boxShadow: '0 4px 12px rgba(0,0,0,0.12)',
+                    position: 'relative'
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                      <span style={{ background: 'rgba(255,255,255,0.25)', color: '#fff', fontSize: '0.7rem', fontWeight: 800, padding: '2px 8px', borderRadius: '4px', textTransform: 'uppercase' }}>
+                        Card Slot #{slotIndex + 1} • Fixed
+                      </span>
+                      <span style={{ fontSize: '0.68rem', opacity: 0.85, fontWeight: 600 }}>{colorInfo.name.split(' ')[0]}</span>
+                    </div>
+
+                    <div style={{ fontWeight: 800, fontSize: '0.95rem', lineHeight: '1.3', flex: 1, margin: '8px 0', whiteSpace: 'pre-wrap', textShadow: '0 1px 2px rgba(0,0,0,0.3)' }}>
+                      {job ? job.title : TOP_ONLINE_FORM_CARD.title}
+                    </div>
+
+                    <div style={{ fontSize: '0.72rem', opacity: 0.9, marginBottom: '10px', background: 'rgba(0,0,0,0.2)', padding: '5px 8px', borderRadius: '6px' }}>
+                      Fixed Live Card → /top-online-form-list
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('top-online-forms')}
+                      style={{
+                        background: 'rgba(255,255,255,0.95)',
+                        color: '#0f172a',
+                        border: 'none',
+                        borderRadius: '6px',
+                        padding: '6px 12px',
+                        fontSize: '0.74rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        alignSelf: 'flex-start'
+                      }}
+                    >
+                      Manage Top Forms →
+                    </button>
+                  </div>
+                );
+              }
+
+              const selectValue = job && !job.isStatic && job.id !== 'top-online-forms' ? job.id : '';
               const hasOptionInSelect =
                 !selectValue ||
-                selectValue === 'top-online-forms' ||
                 publishedSelectableJobs.some(j => j.id === selectValue);
 
               return (
@@ -13453,7 +13508,6 @@ export default function AdminDashboardPage({
                       }}
                     >
                       <option value="">-- Change Post for Slot #{slotIndex + 1} --</option>
-                      <option value="top-online-forms">★ Top Online Form Job List 2026 (/top-online-form-list)</option>
                       {!hasOptionInSelect && job && (
                         <option value={selectValue}>{job.title}</option>
                       )}
@@ -13531,13 +13585,15 @@ export default function AdminDashboardPage({
             <div>
               <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', marginBottom: '4px' }}>TARGET CARD SLOT</label>
               <select
-                value={customFeaturedSlot}
+                value={customFeaturedSlot === TOP_FORM_SLOT_INDEX ? 0 : customFeaturedSlot}
                 onChange={(e) => setCustomFeaturedSlot(Number(e.target.value))}
                 style={{ width: '100%', padding: '8px 10px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '0.88rem', background: '#fff' }}
               >
-                {slotColors.map((sc, i) => (
-                  <option key={i} value={i}>Slot #{i + 1} ({sc.name.split(' ')[0]})</option>
-                ))}
+                {slotColors.map((sc, i) =>
+                  i === TOP_FORM_SLOT_INDEX ? null : (
+                    <option key={i} value={i}>Slot #{i + 1} ({sc.name.split(' ')[0]})</option>
+                  )
+                )}
               </select>
             </div>
 

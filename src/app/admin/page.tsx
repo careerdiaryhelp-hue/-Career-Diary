@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import AdminDashboardPage from '../../views/AdminDashboardPage';
 import AdminLoginPage from '../../views/AdminLoginPage';
 import { getInitialJobs } from '../../data/initialJobs';
-import { mergeAndSortJobs, buildFeaturedSlotsPayload } from '../../utils/jobsService';
+import { mergeAndSortJobs, buildFeaturedSlotsPayload, TOP_FORM_SLOT_INDEX } from '../../utils/jobsService';
 import {
   publishJobToFirestore,
   deleteJobFromFirestore,
@@ -316,7 +316,7 @@ export default function AdminPage() {
             changed = true;
           }
         } else {
-          const requestedSlot =
+          let requestedSlot =
             typeof sanitizedJob.featuredSlot === 'number' && sanitizedJob.featuredSlot >= 0 && sanitizedJob.featuredSlot < 8
               ? sanitizedJob.featuredSlot
               : (existingIdx !== -1
@@ -324,6 +324,9 @@ export default function AdminPage() {
                   : (Number.isFinite(Number(sanitizedJob.featuredOrder)) && Number(sanitizedJob.featuredOrder) >= 0 && Number(sanitizedJob.featuredOrder) < 8
                       ? Number(sanitizedJob.featuredOrder)
                       : 0));
+          if (requestedSlot === TOP_FORM_SLOT_INDEX) {
+            requestedSlot = (existingIdx !== -1 && existingIdx !== TOP_FORM_SLOT_INDEX) ? existingIdx : 0;
+          }
           if (existingIdx !== -1 && existingIdx !== requestedSlot) {
             curSlots[existingIdx] = { slotIndex: existingIdx, id: '', title: '' };
           }

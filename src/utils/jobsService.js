@@ -93,9 +93,12 @@ export const TOP_CARD_COLORS = [
   { className: 'bg-box-orange', name: 'Crimson (Slot 8)', bg: '#cc0052', text: '#ffffff' },
 ];
 
+export const TOP_FORM_SLOT_INDEX = 3;
+
 /**
  * Shared 8-slot Top Cards resolver used by BOTH Admin Dashboard and Live Homepage (HighlightsGrid)
  * so both always display the exact same 8 posts in the exact same slot positions without duplicates.
+ * Slot #4 (index 3) is permanently reserved for "Top Online Form Job List 2026".
  */
 export function resolveFeaturedSlots(jobs = [], featuredSlotsConfig = null, slotCount = 8) {
   const safeList = Array.isArray(jobs) ? jobs : [];
@@ -138,16 +141,18 @@ export function resolveFeaturedSlots(jobs = [], featuredSlotsConfig = null, slot
     return true;
   };
 
-  // 1. Honor explicit 8-slot configuration from settings_featuredCards if present
+  // Always reserve Slot #4 (index 3) for "Top Online Form Job List 2026"
+  if (slotCount > TOP_FORM_SLOT_INDEX) {
+    placeInSlot(TOP_FORM_SLOT_INDEX, { ...TOP_ONLINE_FORM_CARD });
+  }
+
+  // 1. Honor explicit 8-slot configuration from settings_featuredCards if present (for editable slots)
   if (Array.isArray(featuredSlotsConfig) && featuredSlotsConfig.length > 0) {
     for (let idx = 0; idx < slotCount; idx++) {
+      if (idx === TOP_FORM_SLOT_INDEX) continue;
       const entry = featuredSlotsConfig.find(s => s && Number(s.slotIndex) === idx) ?? featuredSlotsConfig[idx];
       if (!entry || (!entry.id && !entry.title)) continue;
-
-      if (entry.id === 'top-online-forms' || entry.isStatic) {
-        placeInSlot(idx, { ...TOP_ONLINE_FORM_CARD, title: entry.title || TOP_ONLINE_FORM_CARD.title });
-        continue;
-      }
+      if (entry.id === 'top-online-forms' || entry.isStatic) continue;
 
       const sid = cleanJobId(entry.id || entry.slug || entry.title);
       if (!sid || usedIds.has(sid) || draftIds.has(sid)) continue;
@@ -174,9 +179,9 @@ export function resolveFeaturedSlots(jobs = [], featuredSlotsConfig = null, slot
   const hasExplicitConfig = Array.isArray(featuredSlotsConfig) && featuredSlotsConfig.length > 0;
 
   if (!hasExplicitConfig) {
-    // First place posts explicitly assigned to slots #2-#8 (featuredOrder/featuredSlot in 1..7)
+    // First place posts explicitly assigned to editable slots #2, #3, #5, #6, #7, #8
     for (let idx = 1; idx < slotCount; idx++) {
-      if (slots[idx]) continue;
+      if (idx === TOP_FORM_SLOT_INDEX || slots[idx]) continue;
       const match = explicitFeatured.find(j => {
         const key = getKey(j);
         if (!key || usedIds.has(key)) return false;
@@ -204,9 +209,22 @@ export function resolveFeaturedSlots(jobs = [], featuredSlotsConfig = null, slot
     }
   }
 
-  // 3. Fill any remaining empty slots from remaining featured jobs (newest first), then published jobs
+  // 3. Fill any remaining empty slots: prioritize featured posts previously assigned to slot #4 (index 3),
+  //    then remaining featured jobs (newest first), then published jobs
   for (let idx = 0; idx < slotCount; idx++) {
     if (slots[idx]) continue;
+    const displacedFromReserved = explicitFeatured.find(j => {
+      const key = getKey(j);
+      if (!key || usedIds.has(key)) return false;
+      const explicitSlot = (typeof j.featuredSlot === 'number' && Number.isFinite(j.featuredSlot))
+        ? j.featuredSlot
+        : Number(j.featuredOrder);
+      return explicitSlot === TOP_FORM_SLOT_INDEX;
+    });
+    if (displacedFromReserved) {
+      placeInSlot(idx, displacedFromReserved);
+      continue;
+    }
     const nextFeatured = explicitFeatured.find(j => {
       const key = getKey(j);
       return key && !usedIds.has(key);
@@ -230,18 +248,20 @@ export function resolveFeaturedSlots(jobs = [], featuredSlotsConfig = null, slot
  */
 export function buildFeaturedSlotsPayload(slots = [], slotCount = 8) {
   return Array.from({ length: slotCount }).map((_, idx) => {
-    const item = slots[idx];
-    if (!item) return { slotIndex: idx, id: '', title: '' };
-    if (item.id === 'top-online-forms' || item.isStatic) {
+    if (idx === TOP_FORM_SLOT_INDEX) {
       return {
         slotIndex: idx,
         id: 'top-online-forms',
         slug: 'top-online-forms',
-        title: item.title || TOP_ONLINE_FORM_CARD.title,
-        link: item.link || TOP_ONLINE_FORM_CARD.link,
-        url: item.url || TOP_ONLINE_FORM_CARD.url,
+        title: TOP_ONLINE_FORM_CARD.title,
+        link: TOP_ONLINE_FORM_CARD.link,
+        url: TOP_ONLINE_FORM_CARD.url,
         isStatic: true,
       };
+    }
+    const item = slots[idx];
+    if (!item || item.id === 'top-online-forms' || item.isStatic) {
+      return { slotIndex: idx, id: '', title: '' };
     }
     const safeId = cleanJobId(item.id || item.slug || item.title);
     return {
