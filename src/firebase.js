@@ -742,14 +742,14 @@ export async function fetchFirestoreJobById(docId, collection = 'jobs') {
     }
     return null;
   }
-  if (cached && (now - cached.time < 600000)) {
+  if (cached && (now - cached.time < 1800000)) {
     return cached.data;
   }
   try {
     const res = await fetch(
       `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/${collection}/${clean}?key=${firebaseConfig.apiKey}`,
       { 
-        cf: { cacheTtl: 600, cacheEverything: true }
+        cf: { cacheTtl: 3600, cacheEverything: true }
       }
     );
     if (res.status === 429 || res.status === 403) {
@@ -1215,7 +1215,7 @@ export function subscribeToCurrentAffairs(onUpdate, onError) {
 
 export async function fetchCurrentAffairsOnce() {
   const now = Date.now();
-  if (caCache.data && now - caCache.timestamp < 300000) {
+  if (caCache.data && now - caCache.timestamp < 1800000) {
     return caCache.data;
   }
   if (now < memoryCache.quotaExceededUntil && caCache.data) {
@@ -1228,7 +1228,7 @@ export async function fetchCurrentAffairsOnce() {
     const res = await fetch(
       `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_currentAffairs`,
       {
-        cf: { cacheTtl: 600, cacheEverything: true }
+        cf: { cacheTtl: 3600, cacheEverything: true }
       }
     );
 
@@ -1563,7 +1563,7 @@ export function subscribeToPyq(onUpdate, onError) {
 
 export async function fetchPyqOnce() {
   const now = Date.now();
-  if (pyqCache.data && now - pyqCache.timestamp < 300000) {
+  if (pyqCache.data && now - pyqCache.timestamp < 1800000) {
     return pyqCache.data;
   }
   if (now < memoryCache.quotaExceededUntil && pyqCache.data) {
@@ -1576,7 +1576,7 @@ export async function fetchPyqOnce() {
     const res = await fetch(
       `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_pyq`,
       {
-        cf: { cacheTtl: 600, cacheEverything: true }
+        cf: { cacheTtl: 3600, cacheEverything: true }
       }
     );
 

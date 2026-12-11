@@ -2,7 +2,7 @@ import { notFound } from 'next/navigation';
 import { fetchPyqBySlug, fetchPyqOnce, isFirestoreQuotaExceeded } from '../../../firebase';
 import PyqQuizClient from '../../../components/PyqQuizClient';
 
-export const revalidate = 300;
+export const revalidate = 3600;
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
