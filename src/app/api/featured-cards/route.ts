@@ -1,0 +1,17 @@
+import { fetchFeaturedCardsServer } from '../../../firebase';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET() {
+  try {
+    const slots = await fetchFeaturedCardsServer();
+    return Response.json(slots || [], {
+      headers: {
+        'Cache-Control': 'public, max-age=15, s-maxage=30, stale-while-revalidate=60',
+        'Access-Control-Allow-Origin': '*',
+      },
+    });
+  } catch (error) {
+    return Response.json([], { status: 500 });
+  }
+}
