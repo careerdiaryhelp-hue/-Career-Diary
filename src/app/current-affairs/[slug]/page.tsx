@@ -1,8 +1,8 @@
 import { notFound } from 'next/navigation';
-import { fetchCurrentAffairsBySlug, fetchCurrentAffairsOnce } from '../../../firebase';
+import { fetchCurrentAffairsBySlug, fetchCurrentAffairsOnce, isFirestoreQuotaExceeded } from '../../../firebase';
 import CurrentAffairsQuizClient from '../../../components/CurrentAffairsQuizClient';
 
-export const revalidate = 60;
+export const revalidate = 300;
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
@@ -50,6 +50,16 @@ export default async function CurrentAffairsDetailPage({ params }: { params: Pro
   ]);
 
   if (!post) {
+    if (isFirestoreQuotaExceeded()) {
+      const fallbackPost = {
+        id: slug,
+        slug,
+        title: slug.replace(/-/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase()),
+        questions: [],
+        totalQuestions: 10,
+      };
+      return <CurrentAffairsQuizClient post={fallbackPost as any} relatedPosts={[]} />;
+    }
     notFound();
   }
 

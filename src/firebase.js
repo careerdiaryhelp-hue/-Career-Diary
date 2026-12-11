@@ -717,32 +717,36 @@ export async function fetchFirestoreJobsOnce(forceFresh = false) {
 const DOC_MEM_CACHE = new Map();
 
 // Fetch a single document by ID from Firestore (includes full HTML content, ~30KB)
-// Caches both hits (2m) and misses (negative caching 10m) to eliminate repetitive 404 queries
+export function isFirestoreQuotaExceeded() {
+  return Date.now() < memoryCache.quotaExceededUntil;
+}
+
+// Caches both hits (10m) and misses (negative caching 10m) to eliminate repetitive 404 queries
 export async function fetchFirestoreJobById(docId, collection = 'jobs') {
   if (!docId) return null;
   const clean = cleanJobId(docId);
   const cacheKey = `${collection}/${clean}`;
   const now = Date.now();
-  if (now < memoryCache.quotaExceededUntil) {
-    return null;
-  }
   const cached = DOC_MEM_CACHE.get(cacheKey);
-  if (cached && (now - cached.time < (cached.data ? 120000 : 600000))) {
+  if (now < memoryCache.quotaExceededUntil) {
+    return cached?.data ?? null;
+  }
+  if (cached && (now - cached.time < 600000)) {
     return cached.data;
   }
   try {
     const res = await fetch(
       `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/${collection}/${clean}?key=${firebaseConfig.apiKey}`,
       { 
-        cf: { cacheTtl: 120, cacheEverything: true }
+        cf: { cacheTtl: 600, cacheEverything: true }
       }
     );
     if (res.status === 429 || res.status === 403) {
-      memoryCache.quotaExceededUntil = Date.now() + (60 * 60 * 1000);
-      DOC_MEM_CACHE.set(cacheKey, { time: now, data: null });
-      return null;
+      memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
+      return cached?.data ?? null;
     }
     if (!res.ok) {
+      if (cached?.data) return cached.data;
       // Cache negative lookup for 10 minutes so non-existent URLs don't burn Firestore quota
       DOC_MEM_CACHE.set(cacheKey, { time: now, data: null });
       return null;
@@ -752,6 +756,7 @@ export async function fetchFirestoreJobById(docId, collection = 'jobs') {
     DOC_MEM_CACHE.set(cacheKey, { time: now, data: parsed });
     return parsed;
   } catch (e) {
+    if (cached?.data) return cached.data;
     DOC_MEM_CACHE.set(cacheKey, { time: now, data: null });
     return null;
   }
@@ -1188,7 +1193,10 @@ export function subscribeToCurrentAffairs(onUpdate, onError) {
 
 export async function fetchCurrentAffairsOnce() {
   const now = Date.now();
-  if (caCache.data && now - caCache.timestamp < 60000) {
+  if (caCache.data && now - caCache.timestamp < 300000) {
+    return caCache.data;
+  }
+  if (now < memoryCache.quotaExceededUntil && caCache.data) {
     return caCache.data;
   }
 
@@ -1198,11 +1206,14 @@ export async function fetchCurrentAffairsOnce() {
     const res = await fetch(
       `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_currentAffairs`,
       {
-        cf: { cacheTtl: 120, cacheEverything: true }
+        cf: { cacheTtl: 600, cacheEverything: true }
       }
     );
 
-    if (res.ok) {
+    if (res.status === 429 || res.status === 403) {
+      memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
+      if (caCache.data) return caCache.data;
+    } else if (res.ok) {
       const data = await res.json();
       const parsed = parseFirestoreDoc(data);
       if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
@@ -1220,7 +1231,7 @@ export async function fetchCurrentAffairsOnce() {
     console.warn('Could not fetch settings_currentAffairs REST:', e);
   }
 
-  return initialCurrentAffairs || [];
+  return caCache.data || initialCurrentAffairs || [];
 }
 
 export async function fetchCurrentAffairsBySlug(slug) {
@@ -1530,7 +1541,10 @@ export function subscribeToPyq(onUpdate, onError) {
 
 export async function fetchPyqOnce() {
   const now = Date.now();
-  if (pyqCache.data && now - pyqCache.timestamp < 60000) {
+  if (pyqCache.data && now - pyqCache.timestamp < 300000) {
+    return pyqCache.data;
+  }
+  if (now < memoryCache.quotaExceededUntil && pyqCache.data) {
     return pyqCache.data;
   }
 
@@ -1540,11 +1554,14 @@ export async function fetchPyqOnce() {
     const res = await fetch(
       `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_pyq`,
       {
-        cf: { cacheTtl: 120, cacheEverything: true }
+        cf: { cacheTtl: 600, cacheEverything: true }
       }
     );
 
-    if (res.ok) {
+    if (res.status === 429 || res.status === 403) {
+      memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
+      if (pyqCache.data) return pyqCache.data;
+    } else if (res.ok) {
       const data = await res.json();
       const parsed = parseFirestoreDoc(data);
       if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
@@ -1562,7 +1579,7 @@ export async function fetchPyqOnce() {
     console.warn('Could not fetch settings_pyq REST:', e);
   }
 
-  return initialPyq || [];
+  return pyqCache.data || initialPyq || [];
 }
 
 export async function fetchPyqBySlug(slug) {

@@ -6456,7 +6456,7 @@ export default function AdminDashboardPage({
                     type="number"
                     min="0"
                     max="10"
-                    step="0.25"
+                    step="any"
                     value={caForm.negativeMarks === '' ? '' : (caForm.negativeMarks ?? 0.25)}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -6473,6 +6473,39 @@ export default function AdminDashboardPage({
                       background: '#ffffff'
                     }}
                   />
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '6px' }}>
+                    {[
+                      { label: 'None', ratio: 0 },
+                      { label: '⅒', ratio: 0.1 },
+                      { label: '⅕', ratio: 0.2 },
+                      { label: '¼', ratio: 0.25 },
+                      { label: '⅓', ratio: 1 / 3 },
+                      { label: '½', ratio: 0.5 },
+                    ].map((preset) => {
+                      const base = Number(caForm.marksPerQuestion) || 1;
+                      const val = Number((base * preset.ratio).toFixed(2));
+                      const active = Number(caForm.negativeMarks) === val;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setCaForm(prev => ({ ...prev, negativeMarks: val }))}
+                          style={{
+                            padding: '2px 7px',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            borderRadius: '6px',
+                            border: active ? '1px solid #1e3a8a' : '1px solid #cbd5e1',
+                            background: active ? '#1e3a8a' : '#f8fafc',
+                            color: active ? '#ffffff' : '#334155',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <div style={{ fontSize: '0.72rem', color: '#1d4ed8', marginTop: '4px' }}>
                     Penalty (-{caNegLabel} per wrong)
                   </div>
@@ -7753,7 +7786,7 @@ export default function AdminDashboardPage({
                     type="number"
                     min="0"
                     max="10"
-                    step="0.25"
+                    step="any"
                     value={pyqForm.negativeMarks === '' ? '' : (pyqForm.negativeMarks ?? 0.25)}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -7770,6 +7803,39 @@ export default function AdminDashboardPage({
                       background: '#ffffff'
                     }}
                   />
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '6px' }}>
+                    {[
+                      { label: 'None', ratio: 0 },
+                      { label: '⅒', ratio: 0.1 },
+                      { label: '⅕', ratio: 0.2 },
+                      { label: '¼', ratio: 0.25 },
+                      { label: '⅓', ratio: 1 / 3 },
+                      { label: '½', ratio: 0.5 },
+                    ].map((preset) => {
+                      const base = Number(pyqForm.marksPerQuestion) || 1;
+                      const val = Number((base * preset.ratio).toFixed(2));
+                      const active = Number(pyqForm.negativeMarks) === val;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setPyqForm(prev => ({ ...prev, negativeMarks: val }))}
+                          style={{
+                            padding: '2px 7px',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            borderRadius: '6px',
+                            border: active ? '1px solid #065f46' : '1px solid #cbd5e1',
+                            background: active ? '#065f46' : '#f8fafc',
+                            color: active ? '#ffffff' : '#334155',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <div style={{ fontSize: '0.72rem', color: '#047857', marginTop: '4px' }}>
                     Penalty (-{pyqNegLabel} per wrong)
                   </div>
@@ -9077,7 +9143,7 @@ export default function AdminDashboardPage({
                     type="number"
                     min="0"
                     max="10"
-                    step="0.25"
+                    step="any"
                     value={tsForm.negativeMarks === '' ? '' : (tsForm.negativeMarks ?? 1)}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -9094,6 +9160,39 @@ export default function AdminDashboardPage({
                       background: '#ffffff'
                     }}
                   />
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '6px' }}>
+                    {[
+                      { label: 'None', ratio: 0 },
+                      { label: '⅒', ratio: 0.1 },
+                      { label: '⅕', ratio: 0.2 },
+                      { label: '¼', ratio: 0.25 },
+                      { label: '⅓', ratio: 1 / 3 },
+                      { label: '½', ratio: 0.5 },
+                    ].map((preset) => {
+                      const base = Number(tsForm.marksPerQuestion) || 1;
+                      const val = Number((base * preset.ratio).toFixed(2));
+                      const active = Number(tsForm.negativeMarks) === val;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setTsForm(prev => ({ ...prev, negativeMarks: val }))}
+                          style={{
+                            padding: '2px 7px',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            borderRadius: '6px',
+                            border: active ? '1px solid #831843' : '1px solid #cbd5e1',
+                            background: active ? '#831843' : '#f8fafc',
+                            color: active ? '#ffffff' : '#334155',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <div style={{ fontSize: '0.72rem', color: '#9d174d', marginTop: '4px' }}>
                     Penalty (-{tsNegLabel} mark per wrong)
                   </div>

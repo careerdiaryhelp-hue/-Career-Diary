@@ -1,8 +1,8 @@
 import { notFound } from 'next/navigation';
-import { fetchPyqBySlug, fetchPyqOnce } from '../../../firebase';
+import { fetchPyqBySlug, fetchPyqOnce, isFirestoreQuotaExceeded } from '../../../firebase';
 import PyqQuizClient from '../../../components/PyqQuizClient';
 
-export const revalidate = 60;
+export const revalidate = 300;
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
@@ -48,6 +48,16 @@ export default async function PyqDetailPage({ params }: { params: Promise<{ slug
   ]);
 
   if (!post) {
+    if (isFirestoreQuotaExceeded()) {
+      const fallbackPost = {
+        id: slug,
+        slug,
+        title: slug.replace(/-/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase()),
+        questions: [],
+        totalQuestions: 10,
+      };
+      return <PyqQuizClient post={fallbackPost as any} relatedPosts={[]} />;
+    }
     notFound();
   }
 
