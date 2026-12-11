@@ -729,7 +729,18 @@ export async function fetchFirestoreJobById(docId, collection = 'jobs') {
   const now = Date.now();
   const cached = DOC_MEM_CACHE.get(cacheKey);
   if (now < memoryCache.quotaExceededUntil) {
-    return cached?.data ?? null;
+    if (cached?.data) return cached.data;
+    if (typeof window !== 'undefined' && db) {
+      try {
+        const snap = await getDoc(doc(db, collection, clean));
+        if (snap.exists()) {
+          const sdkData = snap.data();
+          DOC_MEM_CACHE.set(cacheKey, { time: now, data: sdkData });
+          return sdkData;
+        }
+      } catch (_) {}
+    }
+    return null;
   }
   if (cached && (now - cached.time < 600000)) {
     return cached.data;
@@ -743,7 +754,18 @@ export async function fetchFirestoreJobById(docId, collection = 'jobs') {
     );
     if (res.status === 429 || res.status === 403) {
       memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
-      return cached?.data ?? null;
+      if (cached?.data) return cached.data;
+      if (typeof window !== 'undefined' && db) {
+        try {
+          const snap = await getDoc(doc(db, collection, clean));
+          if (snap.exists()) {
+            const sdkData = snap.data();
+            DOC_MEM_CACHE.set(cacheKey, { time: now, data: sdkData });
+            return sdkData;
+          }
+        } catch (_) {}
+      }
+      return null;
     }
     if (!res.ok) {
       if (cached?.data) return cached.data;
