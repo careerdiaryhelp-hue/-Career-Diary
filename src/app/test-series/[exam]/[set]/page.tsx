@@ -56,32 +56,20 @@ const getTestSeriesForRoute = cache(async (exam: string, setParam: string) => {
 
   if (!set) {
     set = (await fetchTestSeriesBySlug(setParam)) ||
-          (await fetchTestSeriesBySlug(exam)) ||
           (await fetchTestSeriesBySlug(`${cleanExam}-${cleanSet}`)) ||
-          (await fetchTestSeriesBySlug('bssc-cgl-4-bso-aso-293-set12'));
+          (await fetchTestSeriesBySlug(exam));
   }
 
   if (set && (!set.questions || set.questions.length <= 3 || set.isChunked)) {
     const fullSet = (await fetchTestSeriesBySlug(set.slug || set.id)) ||
                     (await fetchTestSeriesBySlug(setParam)) ||
-                    (await fetchTestSeriesBySlug(exam));
+                    (await fetchTestSeriesBySlug(`${cleanExam}-${cleanSet}`));
     if (fullSet && Array.isArray(fullSet.questions) && fullSet.questions.length > 0) {
       set = { ...set, ...fullSet };
     }
   }
 
-  if (!set || !set.questions || set.questions.length === 0) {
-    const fallbackStatic = getQuizSetByExamAndSet(exam, setParam) ||
-                           getQuizSetBySlug(setParam) ||
-                           getQuizSetBySlug(exam) ||
-                           getQuizSetBySlug(`${cleanExam}-${cleanSet}`) ||
-                           getQuizSetBySlug('bssc-cgl-4-bso-aso-293-set12');
-    if (fallbackStatic && fallbackStatic.questions && fallbackStatic.questions.length > 0) {
-      set = set ? { ...set, questions: fallbackStatic.questions, total_questions: fallbackStatic.questions.length } : fallbackStatic;
-    }
-  }
-
-  // Pre-extract questions ONLY if set has 0 questions but has content (avoids catastrophic regex on huge content)
+  // Pre-extract questions if set has 0 questions but has content
   if (set && (!set.questions || set.questions.length === 0) && set.content) {
     try {
       const extracted = extractQuestionsFromContent(set.content);
@@ -95,15 +83,12 @@ const getTestSeriesForRoute = cache(async (exam: string, setParam: string) => {
     } catch (_) {}
   }
 
-  // Final safeguard: If set exists but questions are still 0, provide BSSC 150-question bank
-  if (set && (!set.questions || set.questions.length === 0)) {
-    const bsscFallback = getQuizSetBySlug('bssc-cgl-4-bso-aso-293-set12') || getQuizSetBySlug('bssc-cgl-set-3') || getAllQuizSets()[0];
-    if (bsscFallback && bsscFallback.questions && bsscFallback.questions.length > 0) {
-      set = {
-        ...set,
-        questions: bsscFallback.questions,
-        total_questions: bsscFallback.questions.length
-      };
+  if (!set || !set.questions || set.questions.length === 0) {
+    const fallbackStatic = getQuizSetByExamAndSet(exam, setParam) ||
+                           getQuizSetBySlug(`${cleanExam}-${cleanSet}`) ||
+                           getQuizSetBySlug(setParam);
+    if (fallbackStatic && fallbackStatic.questions && fallbackStatic.questions.length > 0) {
+      set = set ? { ...set, questions: fallbackStatic.questions, total_questions: fallbackStatic.questions.length } : fallbackStatic;
     }
   }
 
