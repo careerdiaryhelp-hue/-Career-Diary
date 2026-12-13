@@ -533,18 +533,8 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
               const norm = normalizeToQuizSet(fullDoc);
               setSelectedSet(norm);
               setAllSets(prev => prev.map(s => (s.id === norm.id || s.slug === norm.slug ? norm : s)));
-            } else {
-              const fb = getAllQuizSets().find(s => s.questions && s.questions.length > 0);
-              if (fb && fb.questions) {
-                setSelectedSet(prev => ({ ...prev, questions: fb.questions, total_questions: fb.questions.length }));
-              }
             }
-          }).catch(() => {
-            const fb = getAllQuizSets().find(s => s.questions && s.questions.length > 0);
-            if (fb && fb.questions) {
-              setSelectedSet(prev => ({ ...prev, questions: fb.questions, total_questions: fb.questions.length }));
-            }
-          });
+          }).catch(() => {});
         }
       } else {
         setSelectedSet(match);
@@ -575,18 +565,9 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
           const norm = normalizeToQuizSet(fullDoc);
           setSelectedSet(norm);
           setAllSets(prev => prev.map(s => (s.id === norm.id || s.slug === norm.slug ? norm : s)));
-        } else {
-          const fb = getAllQuizSets().find(s => s.questions && s.questions.length > 0);
-          if (fb && fb.questions) {
-            setSelectedSet(prev => ({ ...prev, questions: fb.questions, total_questions: fb.questions.length }));
-          }
         }
       }).catch(err => {
         console.warn('Could not fetch full test series questions:', err);
-        const fb = getAllQuizSets().find(s => s.questions && s.questions.length > 0);
-        if (fb && fb.questions) {
-          setSelectedSet(prev => ({ ...prev, questions: fb.questions, total_questions: fb.questions.length }));
-        }
       });
     }
   }, [selectedSet?.id, selectedSet?.slug]);
