@@ -641,8 +641,8 @@ export async function fetchFirestoreJobsOnce(forceFresh = false) {
   if (now < memoryCache.quotaExceededUntil) {
     return memoryCache.data || [];
   }
-  // 2-minute in-memory cache matches CDN cacheTtl while protecting Firestore free tier
-  if (!forceFresh && memoryCache.data && (now - memoryCache.timestamp < 120000)) {
+  // 5-minute in-memory cache matches CDN cacheTtl while protecting Firestore free tier
+  if (!forceFresh && memoryCache.data && (now - memoryCache.timestamp < 300000)) {
     return memoryCache.data;
   }
   if (!forceFresh && pendingFetch) {
@@ -658,7 +658,7 @@ export async function fetchFirestoreJobsOnce(forceFresh = false) {
       const recentQuery = {
         from: [{ collectionId: 'jobs' }],
         orderBy: [{ field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' }],
-        limit: 200,
+        limit: 100,
         select: selectFields,
       };
       const featuredQuery = {
