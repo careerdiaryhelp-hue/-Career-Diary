@@ -27,33 +27,9 @@ interface CurrentAffairsPost {
 }
 
 export default function CurrentAffairsListingClient({ initialPosts = [] }: { initialPosts: CurrentAffairsPost[] }) {
-  const [posts, setPosts] = useState<CurrentAffairsPost[]>(initialPosts);
+  const [posts] = useState<CurrentAffairsPost[]>(initialPosts);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
-
-  useEffect(() => {
-    // Subscribe to Firestore for real-time live updates
-    const unsubscribe = subscribeToCurrentAffairs(
-      (livePosts) => {
-        if (Array.isArray(livePosts) && livePosts.length > 0) {
-          setPosts(prev => {
-            const merged = [...livePosts];
-            const seen = new Set(livePosts.map(p => p.id || p.slug));
-            prev.forEach(p => {
-              const key = p.id || p.slug;
-              if (!seen.has(key)) merged.push(p);
-            });
-            return merged;
-          });
-        }
-      },
-      (err) => console.warn('Current affairs live update error:', err)
-    );
-
-    return () => {
-      if (typeof unsubscribe === 'function') unsubscribe();
-    };
-  }, []);
 
   const categories = ['ALL', 'Daily Current Affairs', 'Monthly Current Affairs', 'GK Questions', 'Exam Special'];
 

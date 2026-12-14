@@ -33,33 +33,10 @@ interface PyqPost {
 }
 
 export default function PyqListingClient({ initialPosts = [] }: { initialPosts: PyqPost[] }) {
-  const [posts, setPosts] = useState<PyqPost[]>(initialPosts);
+  const [posts] = useState<PyqPost[]>(initialPosts);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedExam, setSelectedExam] = useState('ALL');
   const [selectedYear, setSelectedYear] = useState('ALL');
-
-  useEffect(() => {
-    const unsubscribe = subscribeToPyq(
-      (livePosts) => {
-        if (Array.isArray(livePosts) && livePosts.length > 0) {
-          setPosts(prev => {
-            const merged = [...livePosts];
-            const seen = new Set(livePosts.map(p => p.id || p.slug));
-            prev.forEach(p => {
-              const key = p.id || p.slug;
-              if (!seen.has(key)) merged.push(p);
-            });
-            return merged;
-          });
-        }
-      },
-      (err) => console.warn('PYQ live update error:', err)
-    );
-
-    return () => {
-      if (typeof unsubscribe === 'function') unsubscribe();
-    };
-  }, []);
 
   const exams = ['ALL', 'BSSC CGL', 'SSC CGL', 'Railway RRB NTPC', 'Bihar Police', 'SSC GD', 'Banking', 'State PSC'];
   const years = ['ALL', '2024', '2023', '2022', '2021'];

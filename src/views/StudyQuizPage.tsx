@@ -581,14 +581,6 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
       }
     }).catch(() => {});
 
-    try {
-      unsubscribe = subscribeToTestSeries((items: any[]) => {
-        if (Array.isArray(items) && items.length > 0) {
-          mergeDynamicSets(items);
-        }
-      });
-    } catch (_) {}
-
     return () => {
       if (typeof unsubscribe === 'function') unsubscribe();
     };
