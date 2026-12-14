@@ -2255,6 +2255,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
 
               {/* Left Column: Current Question */}
               {currentTestQuestion ? (
+                <>
                 <div
                   style={{
                     backgroundColor: '#ffffff',
@@ -2303,17 +2304,6 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     </div>
                   ))}
 
-                  {/* 1. Ad directly under Question Text & Image (Before Options - Dis2) */}
-                  <div
-                    key={`cbt-question-ad-${currentTestQuestion.id}`}
-                    style={{
-                      margin: '14px 0 22px 0',
-                      textAlign: 'center'
-                    }}
-                  >
-                    <Dis2Ad label="ADVERTISEMENT" style={{ margin: '0 auto', minHeight: '90px' }} />
-                  </div>
-
                   {/* Options */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '24px' }}>
                     {Object.entries(currentTestQuestion.options).map(([optKey, optText]) => {
@@ -2359,17 +2349,6 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                         </div>
                       );
                     })}
-                  </div>
-
-                  {/* 2. Ad directly under Options (Before Navigation Toolbar - Ds3) */}
-                  <div
-                    key={`cbt-options-ad-${currentTestQuestion.id}`}
-                    style={{
-                      margin: '18px 0 24px 0',
-                      textAlign: 'center'
-                    }}
-                  >
-                    <Ds3Ad label="ADVERTISEMENT" style={{ margin: '0 auto', minHeight: '90px' }} />
                   </div>
 
                   {/* Bottom Navigation Toolbar */}
@@ -2449,6 +2428,16 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     </div>
                   </div>
                 </div>
+                <div
+                  key={`cbt-bottom-ad-${currentTestQuestion.id}`}
+                  style={{
+                    margin: '16px 0 0 0',
+                    textAlign: 'center'
+                  }}
+                >
+                  <Ds3Ad label="ADVERTISEMENT" style={{ margin: '0 auto', minHeight: '90px' }} />
+                </div>
+              </>
               ) : (
                 <div
                   style={{
