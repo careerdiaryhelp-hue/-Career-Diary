@@ -1,7 +1,7 @@
 import { fetchPyqOnce } from '../../firebase';
 import PyqListingClient from '../../components/PyqListingClient';
 
-export const revalidate = 60; // 60s ISR cache keeps posts fresh while preserving quotas
+export const revalidate = 3600; // 1-hour ISR cache protects Firestore quota
 
 export const metadata = {
   title: 'Previous Year Question Papers (PYQ) – Solved Papers & CBT Mock Tests | Career Diary',

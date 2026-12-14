@@ -7,7 +7,7 @@ import { notFound } from 'next/navigation';
 import { Metadata } from 'next';
 
 export const dynamicParams = true;
-export const revalidate = 120;
+export const revalidate = 3600;
 
 export async function generateStaticParams() {
   const sets = getAllQuizSets();

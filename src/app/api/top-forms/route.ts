@@ -7,7 +7,7 @@ export async function GET() {
     const forms = await fetchTopOnlineFormsServer();
     return Response.json(forms, {
       headers: {
-        'Cache-Control': 'public, max-age=30, s-maxage=120, stale-while-revalidate=180',
+        'Cache-Control': 'public, max-age=60, s-maxage=3600, stale-while-revalidate=7200',
         'Access-Control-Allow-Origin': '*',
       },
     });
