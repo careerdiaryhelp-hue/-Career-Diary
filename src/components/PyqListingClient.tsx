@@ -5,7 +5,7 @@ import Header from './Header';
 import Navbar from './Navbar';
 import Footer from './Footer';
 import { DisplayAd, SquareAd } from './AdSenseBanner';
-import { subscribeToPyq } from '../firebase';
+import { fetchPyqOnce, cleanJobId } from '../firebase';
 import {
   Calendar, Search, BookOpen, ArrowRight, Sparkles,
   CheckCircle2, Clock, Flame, Tag, HelpCircle, Award, Send, GraduationCap
@@ -33,10 +33,85 @@ interface PyqPost {
 }
 
 export default function PyqListingClient({ initialPosts = [] }: { initialPosts: PyqPost[] }) {
-  const [posts] = useState<PyqPost[]>(initialPosts);
+  const [posts, setPosts] = useState<PyqPost[]>(initialPosts);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedExam, setSelectedExam] = useState('ALL');
   const [selectedYear, setSelectedYear] = useState('ALL');
+
+  useEffect(() => {
+    let active = true;
+
+    const mergePyqLists = (incoming: PyqPost[], existing: PyqPost[]) => {
+      const seen = new Set<string>();
+      const out: PyqPost[] = [];
+      for (const list of [incoming, existing]) {
+        for (const item of list || []) {
+          if (!item) continue;
+          const key = cleanJobId(item.id || item.slug || item.title || '');
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          out.push(item);
+        }
+      }
+      return out;
+    };
+
+    try {
+      const cached = localStorage.getItem('careerdiary_pyq') || sessionStorage.getItem('careerdiary_pyq');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setPosts(prev => mergePyqLists(parsed, prev));
+        }
+      }
+    } catch (_) {}
+
+    const isAdminUser = typeof window !== 'undefined' && (
+      localStorage.getItem('career_diary_admin') === 'true' ||
+      window.location.search.includes('admin')
+    );
+
+    const lastFetch = Number(localStorage.getItem('careerdiary_pyq_ts') || 0);
+    const isCacheFresh = (Date.now() - lastFetch) < 300000;
+
+    const saveCache = (items: PyqPost[]) => {
+      try {
+        localStorage.setItem('careerdiary_pyq', JSON.stringify(items));
+        localStorage.setItem('careerdiary_pyq_ts', String(Date.now()));
+        sessionStorage.setItem('careerdiary_pyq', JSON.stringify(items));
+      } catch (_) {}
+    };
+
+    if (isAdminUser) {
+      fetchPyqOnce(true).then(fresh => {
+        if (active && Array.isArray(fresh) && fresh.length > 0) {
+          saveCache(fresh);
+          setPosts(prev => mergePyqLists(fresh, prev));
+        }
+      }).catch(() => {});
+    } else if (!isCacheFresh) {
+      fetch('/api/pyq')
+        .then(res => res.ok ? res.json() : Promise.reject())
+        .then(fresh => {
+          if (active && Array.isArray(fresh) && fresh.length > 0) {
+            saveCache(fresh);
+            setPosts(prev => mergePyqLists(fresh, prev));
+          }
+        })
+        .catch(() => {
+          fetchPyqOnce(false).then(fresh => {
+            if (active && Array.isArray(fresh) && fresh.length > 0) {
+              saveCache(fresh);
+              setPosts(prev => mergePyqLists(fresh, prev));
+            }
+          }).catch(() => {});
+        });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const exams = ['ALL', 'BSSC CGL', 'SSC CGL', 'Railway RRB NTPC', 'Bihar Police', 'SSC GD', 'Banking', 'State PSC'];
   const years = ['ALL', '2024', '2023', '2022', '2021'];

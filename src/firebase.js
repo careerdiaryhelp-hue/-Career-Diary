@@ -199,11 +199,17 @@ export function clearLiveJobsBrowserCache() {
     localStorage.removeItem('careerdiary_top_forms');
     localStorage.removeItem('careerdiary_featured_cards');
     localStorage.removeItem('careerdiary_featured_cards_ts');
+    localStorage.removeItem('careerdiary_pyq');
+    localStorage.removeItem('careerdiary_pyq_ts');
+    localStorage.removeItem('careerdiary_ca');
+    localStorage.removeItem('careerdiary_ca_ts');
   } catch (_) {}
   try {
     sessionStorage.removeItem('careerdiary_live_jobs');
     sessionStorage.removeItem('careerdiary_top_forms');
     sessionStorage.removeItem('careerdiary_featured_cards');
+    sessionStorage.removeItem('careerdiary_pyq');
+    sessionStorage.removeItem('careerdiary_ca');
   } catch (_) {}
 }
 
@@ -1352,6 +1358,119 @@ export function subscribeToTopForms(onUpdate) {
   };
 }
 
+// Shared atomic list-doc updater (prevents wiping existing items if read fails or concurrent publishes occur)
+async function upsertIntoSettingsListDoc(db, listDocId, summaryItem, safeId) {
+  const { doc, runTransaction } = await import('firebase/firestore');
+  const listRef = doc(db, 'jobs', listDocId);
+  const cleanTarget = cleanJobId(safeId);
+  const nowIso = new Date().toISOString();
+
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(listRef);
+    const existingItems = snap.exists() && Array.isArray(snap.data()?.items) ? snap.data().items : [];
+    const updatedItems = [
+      summaryItem,
+      ...existingItems.filter(p => {
+        const pKey = cleanJobId(p?.id || p?.slug || '');
+        return pKey !== cleanTarget && (p?.id || p?.slug) !== safeId;
+      })
+    ];
+    tx.set(listRef, sanitizeFirestoreData({
+      id: listDocId,
+      items: updatedItems,
+      updatedAt: nowIso,
+      isSystemDoc: true
+    }), { merge: true });
+  });
+}
+
+// Admin-only self-heal: recovers any individual ca_*/pyq_*/ts_* docs missing from their master settings_* list
+async function syncSettingsListFromCollection(flagField, listDocId, prefix) {
+  if (typeof window === 'undefined') return null;
+  try {
+    const db = await getClientDb();
+    if (!db) return null;
+    const { collection, query, where, getDocs, doc, getDoc, setDoc } = await import('firebase/firestore');
+
+    const [colSnap, listSnap] = await Promise.all([
+      getDocs(query(collection(db, 'jobs'), where(flagField, '==', true))),
+      getDoc(doc(db, 'jobs', listDocId))
+    ]);
+
+    const existingItems = listSnap.exists() && Array.isArray(listSnap.data()?.items)
+      ? listSnap.data().items
+      : [];
+
+    const byKey = new Map();
+    const orderKeys = [];
+    for (const item of existingItems) {
+      const k = cleanJobId(item?.id || item?.slug || '').replace(new RegExp(`^${prefix}`), '');
+      if (!k || byKey.has(k)) continue;
+      byKey.set(k, item);
+      orderKeys.push(k);
+    }
+
+    let missingCount = 0;
+    const recoveredItems = [];
+    colSnap.forEach((d) => {
+      const data = d.data();
+      if (!data || data.isChunk || String(d.id || '').includes('_c')) return;
+      const cleanKey = cleanJobId(data.id || data.slug || d.id || '').replace(new RegExp(`^${prefix}`), '');
+      if (!cleanKey) return;
+
+      const summary = { ...data, id: cleanKey, slug: cleanJobId(data.slug || cleanKey).replace(new RegExp(`^${prefix}`), '') };
+      const qCount = Array.isArray(data.questions) ? data.questions.length : 0;
+      if (!summary.totalQuestions && qCount > 0) summary.totalQuestions = qCount;
+      delete summary.content;
+      delete summary.questions;
+
+      if (!byKey.has(cleanKey)) {
+        missingCount++;
+        recoveredItems.push(summary);
+      } else {
+        const cur = byKey.get(cleanKey);
+        if (String(summary.updatedAt || '') > String(cur?.updatedAt || '')) {
+          byKey.set(cleanKey, { ...cur, ...summary });
+        }
+      }
+    });
+
+    if (missingCount === 0 && recoveredItems.length === 0) {
+      return orderKeys.map(k => byKey.get(k));
+    }
+
+    recoveredItems.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const mergedItems = [
+      ...recoveredItems,
+      ...orderKeys.map(k => byKey.get(k))
+    ];
+
+    await setDoc(doc(db, 'jobs', listDocId), sanitizeFirestoreData({
+      id: listDocId,
+      items: mergedItems,
+      updatedAt: new Date().toISOString(),
+      isSystemDoc: true
+    }), { merge: true });
+
+    return mergedItems;
+  } catch (e) {
+    console.warn(`Could not sync ${listDocId}:`, e);
+    return null;
+  }
+}
+
+export function syncCurrentAffairsSummaryFromDocs() {
+  return syncSettingsListFromCollection('isCurrentAffairs', 'settings_currentAffairs', 'ca_');
+}
+
+export function syncPyqSummaryFromDocs() {
+  return syncSettingsListFromCollection('isPyq', 'settings_pyq', 'pyq_');
+}
+
+export function syncTestSeriesSummaryFromDocs() {
+  return syncSettingsListFromCollection('isTestSeries', 'settings_testSeries', 'ts_');
+}
+
 // Helper to invalidate DOC_MEM_CACHE entries for a post and its chunks
 function clearDocMemCache(prefix, keyList) {
   if (!DOC_MEM_CACHE || DOC_MEM_CACHE.size === 0) return;
@@ -1454,39 +1573,19 @@ export async function publishCurrentAffairsToFirestore(caPost) {
     const sanitizedDoc = sanitizeFirestoreData(safeDoc);
     await setDoc(caRef, sanitizedDoc, { merge: true });
 
-    // 2. Update master settings_currentAffairs list doc (strip heavy content & questions to avoid 1MB limit)
-    const listRef = doc(db, 'jobs', 'settings_currentAffairs');
-    let existingItems = [];
-    try {
-      const snap = await getDoc(listRef);
-      if (snap.exists()) {
-        const d = snap.data();
-        if (Array.isArray(d.items)) existingItems = d.items;
-      }
-    } catch (_) {}
-
+    // 2. Atomically update master settings_currentAffairs list doc (strip heavy content & questions)
     const summaryItem = { ...sanitizedDoc };
     delete summaryItem.content;
     delete summaryItem.questions;
     if (!summaryItem.totalQuestions && rawQuestions.length > 0) {
       summaryItem.totalQuestions = rawQuestions.length;
     }
-
-    const updatedItems = [
-      summaryItem,
-      ...existingItems.filter(p => (p.id || p.slug) !== safeId)
-    ];
-
-    await setDoc(listRef, sanitizeFirestoreData({
-      id: 'settings_currentAffairs',
-      items: updatedItems,
-      updatedAt: nowIso,
-      isSystemDoc: true
-    }), { merge: true });
+    await upsertIntoSettingsListDoc(db, 'settings_currentAffairs', summaryItem, safeId);
 
     clearDocMemCache('ca_', [safeId]);
     caCache.data = null;
     caCache.timestamp = 0;
+    clearLiveJobsBrowserCache();
     return { success: true, cleanId: safeId };
   } catch (error) {
     console.error('Error publishing Current Affairs:', error);
@@ -1568,6 +1667,7 @@ export async function deleteCurrentAffairsFromFirestore(id, itemMeta = null) {
     clearDocMemCache('ca_', Array.from(candidateKeys));
     caCache.data = null;
     caCache.timestamp = 0;
+    clearLiveJobsBrowserCache();
     return { success: true };
   } catch (error) {
     console.error('Error deleting Current Affairs:', error);
@@ -1608,9 +1708,9 @@ export function subscribeToCurrentAffairs(onUpdate, onError) {
   };
 }
 
-export async function fetchCurrentAffairsOnce() {
+export async function fetchCurrentAffairsOnce(forceFresh = false) {
   const now = Date.now();
-  if (caCache.data && now - caCache.timestamp < 1800000) {
+  if (!forceFresh && caCache.data && now - caCache.timestamp < 300000) {
     return caCache.data;
   }
   if (now < memoryCache.quotaExceededUntil && caCache.data) {
@@ -1619,19 +1719,19 @@ export async function fetchCurrentAffairsOnce() {
 
   const { initialCurrentAffairs } = await import('./data/initialCurrentAffairs.js');
 
-  return withInFlightDedup('current_affairs_v1', async () => {
+  const runFetch = async () => {
     try {
-      const edgeHit = await readEdgeCacheJson('current_affairs_v1');
-      if (edgeHit && Array.isArray(edgeHit.items)) {
-        caCache = { data: edgeHit.items, timestamp: Date.now() };
-        return edgeHit.items;
+      if (!forceFresh) {
+        const edgeHit = await readEdgeCacheJson('current_affairs_v1');
+        if (edgeHit && Array.isArray(edgeHit.items)) {
+          caCache = { data: edgeHit.items, timestamp: Date.now() };
+          return edgeHit.items;
+        }
       }
 
       const res = await fetch(
         `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_currentAffairs`,
-        {
-          cf: { cacheTtl: 1800, cacheEverything: true }
-        }
+        forceFresh ? { cache: 'no-store' } : { cf: { cacheTtl: 300, cacheEverything: true } }
       );
 
       if (res.status === 429 || res.status === 403) {
@@ -1648,7 +1748,7 @@ export async function fetchCurrentAffairsOnce() {
             if (!seen.has(key)) merged.push(p);
           });
           caCache = { data: merged, timestamp: Date.now() };
-          await writeEdgeCacheJson('current_affairs_v1', { items: merged }, 1800);
+          await writeEdgeCacheJson('current_affairs_v1', { items: merged }, 300);
           return merged;
         }
       }
@@ -1657,7 +1757,10 @@ export async function fetchCurrentAffairsOnce() {
     }
 
     return caCache.data || initialCurrentAffairs || [];
-  });
+  };
+
+  if (forceFresh) return runFetch();
+  return withInFlightDedup('current_affairs_v1', runFetch);
 }
 
 export async function fetchCurrentAffairsBySlug(slug) {
@@ -1811,39 +1914,19 @@ export async function publishPyqToFirestore(pyqPost) {
     const sanitizedDoc = sanitizeFirestoreData(safeDoc);
     await setDoc(pyqRef, sanitizedDoc, { merge: true });
 
-    // 2. Update master settings_pyq array doc (strip heavy content & questions to prevent 1MB limit)
-    const listRef = doc(db, 'jobs', 'settings_pyq');
-    let existingItems = [];
-    try {
-      const snap = await getDoc(listRef);
-      if (snap.exists()) {
-        const d = snap.data();
-        if (Array.isArray(d.items)) existingItems = d.items;
-      }
-    } catch (_) {}
-
+    // 2. Atomically update master settings_pyq array doc (strip heavy content & questions)
     const summaryItem = { ...sanitizedDoc };
     delete summaryItem.content;
     delete summaryItem.questions;
     if (!summaryItem.totalQuestions && rawQuestions.length > 0) {
       summaryItem.totalQuestions = rawQuestions.length;
     }
-
-    const updatedItems = [
-      summaryItem,
-      ...existingItems.filter(p => (p.id || p.slug) !== safeId)
-    ];
-
-    await setDoc(listRef, sanitizeFirestoreData({
-      id: 'settings_pyq',
-      items: updatedItems,
-      updatedAt: nowIso,
-      isSystemDoc: true
-    }), { merge: true });
+    await upsertIntoSettingsListDoc(db, 'settings_pyq', summaryItem, safeId);
 
     clearDocMemCache('pyq_', [safeId]);
     pyqCache.data = null;
     pyqCache.timestamp = 0;
+    clearLiveJobsBrowserCache();
     return { success: true, cleanId: safeId };
   } catch (error) {
     console.error('Error publishing PYQ post:', error);
@@ -1925,6 +2008,7 @@ export async function deletePyqFromFirestore(id, itemMeta = null) {
     clearDocMemCache('pyq_', Array.from(candidateKeys));
     pyqCache.data = null;
     pyqCache.timestamp = 0;
+    clearLiveJobsBrowserCache();
     return { success: true };
   } catch (error) {
     console.error('Error deleting PYQ:', error);
@@ -1965,9 +2049,9 @@ export function subscribeToPyq(onUpdate, onError) {
   };
 }
 
-export async function fetchPyqOnce() {
+export async function fetchPyqOnce(forceFresh = false) {
   const now = Date.now();
-  if (pyqCache.data && now - pyqCache.timestamp < 1800000) {
+  if (!forceFresh && pyqCache.data && now - pyqCache.timestamp < 300000) {
     return pyqCache.data;
   }
   if (now < memoryCache.quotaExceededUntil && pyqCache.data) {
@@ -1976,19 +2060,19 @@ export async function fetchPyqOnce() {
 
   const { initialPyq } = await import('./data/initialPyq.js');
 
-  return withInFlightDedup('pyq_v1', async () => {
+  const runFetch = async () => {
     try {
-      const edgeHit = await readEdgeCacheJson('pyq_v1');
-      if (edgeHit && Array.isArray(edgeHit.items)) {
-        pyqCache = { data: edgeHit.items, timestamp: Date.now() };
-        return edgeHit.items;
+      if (!forceFresh) {
+        const edgeHit = await readEdgeCacheJson('pyq_v1');
+        if (edgeHit && Array.isArray(edgeHit.items)) {
+          pyqCache = { data: edgeHit.items, timestamp: Date.now() };
+          return edgeHit.items;
+        }
       }
 
       const res = await fetch(
         `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_pyq`,
-        {
-          cf: { cacheTtl: 1800, cacheEverything: true }
-        }
+        forceFresh ? { cache: 'no-store' } : { cf: { cacheTtl: 300, cacheEverything: true } }
       );
 
       if (res.status === 429 || res.status === 403) {
@@ -2005,7 +2089,7 @@ export async function fetchPyqOnce() {
             if (!seen.has(key)) merged.push(p);
           });
           pyqCache = { data: merged, timestamp: Date.now() };
-          await writeEdgeCacheJson('pyq_v1', { items: merged }, 1800);
+          await writeEdgeCacheJson('pyq_v1', { items: merged }, 300);
           return merged;
         }
       }
@@ -2014,7 +2098,10 @@ export async function fetchPyqOnce() {
     }
 
     return pyqCache.data || initialPyq || [];
-  });
+  };
+
+  if (forceFresh) return runFetch();
+  return withInFlightDedup('pyq_v1', runFetch);
 }
 
 export async function fetchPyqBySlug(slug) {
@@ -2167,40 +2254,21 @@ export async function publishTestSeriesToFirestore(testSeriesPost) {
     const sanitizedDoc = sanitizeFirestoreData(safeDoc);
     await setDoc(tsRef, sanitizedDoc, { merge: true });
 
-    // 4. Update master settings_testSeries array doc in 'jobs' collection
-    // IMPORTANT: Strip heavy questions & content from master settings doc to prevent 1MB limit
-    const listRef = doc(db, 'jobs', 'settings_testSeries');
-    let existingItems = [];
-    try {
-      const snap = await getDoc(listRef);
-      if (snap.exists()) {
-        const d = snap.data();
-        if (Array.isArray(d.items)) existingItems = d.items;
-      }
-    } catch (_) {}
-
+    // 4. Atomically update master settings_testSeries array doc (strip heavy content & questions)
     const summaryItem = { ...sanitizedDoc };
     delete summaryItem.content;
-    // Only strip questions from master list if it is huge (> 300KB) to prevent 1MB limit; otherwise retain questions directly
-    if (JSON.stringify(rawQuestions).length > 300000) {
+    if (JSON.stringify(rawQuestions).length > 50000) {
       delete summaryItem.questions;
     }
-
-    const updatedItems = [
-      summaryItem,
-      ...existingItems.filter(p => (p.id || p.slug) !== safeId)
-    ];
-
-    await setDoc(listRef, sanitizeFirestoreData({
-      id: 'settings_testSeries',
-      items: updatedItems,
-      updatedAt: nowIso,
-      isSystemDoc: true
-    }), { merge: true });
+    if (!summaryItem.totalQuestions && rawQuestions.length > 0) {
+      summaryItem.totalQuestions = rawQuestions.length;
+    }
+    await upsertIntoSettingsListDoc(db, 'settings_testSeries', summaryItem, safeId);
 
     clearDocMemCache('ts_', [safeId]);
     testSeriesCache.data = null;
     testSeriesCache.timestamp = 0;
+    clearLiveJobsBrowserCache();
     return { success: true, cleanId: safeId };
   } catch (error) {
     console.error('Error publishing Test Series:', error);
@@ -2287,6 +2355,7 @@ export async function deleteTestSeriesFromFirestore(id, itemMeta = null) {
     clearDocMemCache('ts_', Array.from(candidateKeys));
     testSeriesCache.data = null;
     testSeriesCache.timestamp = 0;
+    clearLiveJobsBrowserCache();
     return { success: true };
   } catch (error) {
     console.error('Error deleting Test Series:', error);
@@ -2327,9 +2396,9 @@ export function subscribeToTestSeries(onUpdate, onError) {
   };
 }
 
-export async function fetchTestSeriesOnce() {
+export async function fetchTestSeriesOnce(forceFresh = false) {
   const now = Date.now();
-  if (testSeriesCache.data && now - testSeriesCache.timestamp < 900000) {
+  if (!forceFresh && testSeriesCache.data && now - testSeriesCache.timestamp < 300000) {
     return testSeriesCache.data;
   }
   if (now < memoryCache.quotaExceededUntil && testSeriesCache.data) {
@@ -2338,19 +2407,19 @@ export async function fetchTestSeriesOnce() {
 
   const { initialTestSeries } = await import('./data/initialTestSeries.js');
 
-  return withInFlightDedup('test_series_v1', async () => {
+  const runFetch = async () => {
     try {
-      const edgeHit = await readEdgeCacheJson('test_series_v1');
-      if (edgeHit && Array.isArray(edgeHit.items)) {
-        testSeriesCache = { data: edgeHit.items, timestamp: Date.now() };
-        return edgeHit.items;
+      if (!forceFresh) {
+        const edgeHit = await readEdgeCacheJson('test_series_v1');
+        if (edgeHit && Array.isArray(edgeHit.items)) {
+          testSeriesCache = { data: edgeHit.items, timestamp: Date.now() };
+          return edgeHit.items;
+        }
       }
 
       const res = await fetch(
         `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_testSeries`,
-        {
-          cf: { cacheTtl: 900, cacheEverything: true }
-        }
+        forceFresh ? { cache: 'no-store' } : { cf: { cacheTtl: 300, cacheEverything: true } }
       );
 
       if (res.status === 429 || res.status === 403) {
@@ -2367,7 +2436,7 @@ export async function fetchTestSeriesOnce() {
             if (!seen.has(key)) merged.push(p);
           });
           testSeriesCache = { data: merged, timestamp: Date.now() };
-          await writeEdgeCacheJson('test_series_v1', { items: merged }, 900);
+          await writeEdgeCacheJson('test_series_v1', { items: merged }, 300);
           return merged;
         }
       }
@@ -2376,7 +2445,10 @@ export async function fetchTestSeriesOnce() {
     }
 
     return testSeriesCache.data || initialTestSeries || [];
-  });
+  };
+
+  if (forceFresh) return runFetch();
+  return withInFlightDedup('test_series_v1', runFetch);
 }
 
 export async function fetchTestSeriesBySlug(slug) {

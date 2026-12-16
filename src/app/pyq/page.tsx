@@ -1,7 +1,7 @@
 import { fetchPyqOnce } from '../../firebase';
 import PyqListingClient from '../../components/PyqListingClient';
 
-export const revalidate = 3600; // 1-hour ISR cache protects Firestore quota
+export const dynamic = 'force-dynamic'; // Served live via Worker with 5-min Cloudflare edge-cached fetchPyqOnce
 
 export const metadata = {
   title: 'Previous Year Question Papers (PYQ) – Solved Papers & CBT Mock Tests | Career Diary',

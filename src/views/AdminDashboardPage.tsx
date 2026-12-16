@@ -48,7 +48,11 @@ import {
   fetchTestSeriesOnce,
   fetchTestSeriesBySlug,
   sanitizeFirestoreData,
-  cleanJobId
+  cleanJobId,
+  syncCurrentAffairsSummaryFromDocs,
+  syncPyqSummaryFromDocs,
+  syncTestSeriesSummaryFromDocs,
+  clearLiveJobsBrowserCache
 } from '../firebase';
 import { extractQuestionsFromContent } from '../data/questionExtractor';
 import { parseQuizJson, parseQuizZip, attachImagesToQuestions, optimizeQuizQuestionsImages } from '../utils/quizParser';
@@ -965,22 +969,30 @@ export default function AdminDashboardPage({
   });
 
   useEffect(() => {
+    let active = true;
     let unsubscribe = null;
-    fetchCurrentAffairsOnce().then(initial => {
-      if (Array.isArray(initial) && initial.length > 0) {
+    fetchCurrentAffairsOnce(true).then(initial => {
+      if (active && Array.isArray(initial) && initial.length > 0) {
         setCurrentAffairsList(initial);
+      }
+    }).catch(() => {});
+
+    syncCurrentAffairsSummaryFromDocs().then(healed => {
+      if (active && Array.isArray(healed) && healed.length > 0) {
+        setCurrentAffairsList(healed);
       }
     }).catch(() => {});
 
     try {
       unsubscribe = subscribeToCurrentAffairs((posts) => {
-        if (Array.isArray(posts) && posts.length > 0) {
+        if (active && Array.isArray(posts) && posts.length > 0) {
           setCurrentAffairsList(posts);
         }
       });
     } catch (_) {}
 
     return () => {
+      active = false;
       if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
@@ -1019,22 +1031,30 @@ export default function AdminDashboardPage({
   });
 
   useEffect(() => {
+    let active = true;
     let unsubscribe = null;
-    fetchPyqOnce().then(initial => {
-      if (Array.isArray(initial) && initial.length > 0) {
+    fetchPyqOnce(true).then(initial => {
+      if (active && Array.isArray(initial) && initial.length > 0) {
         setPyqList(initial);
+      }
+    }).catch(() => {});
+
+    syncPyqSummaryFromDocs().then(healed => {
+      if (active && Array.isArray(healed) && healed.length > 0) {
+        setPyqList(healed);
       }
     }).catch(() => {});
 
     try {
       unsubscribe = subscribeToPyq((posts) => {
-        if (Array.isArray(posts) && posts.length > 0) {
+        if (active && Array.isArray(posts) && posts.length > 0) {
           setPyqList(posts);
         }
       });
     } catch (_) {}
 
     return () => {
+      active = false;
       if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
@@ -1072,22 +1092,30 @@ export default function AdminDashboardPage({
   });
 
   useEffect(() => {
+    let active = true;
     let unsubscribe = null;
-    fetchTestSeriesOnce().then(initial => {
-      if (Array.isArray(initial) && initial.length > 0) {
+    fetchTestSeriesOnce(true).then(initial => {
+      if (active && Array.isArray(initial) && initial.length > 0) {
         setTestSeriesList(initial);
+      }
+    }).catch(() => {});
+
+    syncTestSeriesSummaryFromDocs().then(healed => {
+      if (active && Array.isArray(healed) && healed.length > 0) {
+        setTestSeriesList(healed);
       }
     }).catch(() => {});
 
     try {
       unsubscribe = subscribeToTestSeries((posts) => {
-        if (Array.isArray(posts) && posts.length > 0) {
+        if (active && Array.isArray(posts) && posts.length > 0) {
           setTestSeriesList(posts);
         }
       });
     } catch (_) {}
 
     return () => {
+      active = false;
       if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
@@ -7261,6 +7289,7 @@ export default function AdminDashboardPage({
       setPyqSaving(true);
       const res = await publishPyqToFirestore(cleanPostData);
       if (res && res.success) {
+        clearLiveJobsBrowserCache();
         setPyqList(prev => {
           const filtered = prev.filter(p => cleanJobId(p.id || p.slug) !== cleanJobId(safeSlug));
           return [cleanPostData, ...filtered];

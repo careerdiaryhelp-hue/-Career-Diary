@@ -5,7 +5,7 @@ import Header from './Header';
 import Navbar from './Navbar';
 import Footer from './Footer';
 import { DisplayAd, SidebarAd, InFeedAd } from './AdSenseBanner';
-import { subscribeToCurrentAffairs } from '../firebase';
+import { fetchCurrentAffairsOnce, cleanJobId } from '../firebase';
 import {
   Calendar, Search, Newspaper, ArrowRight, Share2, Sparkles, BookOpen,
   CheckCircle2, Clock, Flame, Tag, HelpCircle
@@ -27,9 +27,84 @@ interface CurrentAffairsPost {
 }
 
 export default function CurrentAffairsListingClient({ initialPosts = [] }: { initialPosts: CurrentAffairsPost[] }) {
-  const [posts] = useState<CurrentAffairsPost[]>(initialPosts);
+  const [posts, setPosts] = useState<CurrentAffairsPost[]>(initialPosts);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
+
+  useEffect(() => {
+    let active = true;
+
+    const mergeCaLists = (incoming: CurrentAffairsPost[], existing: CurrentAffairsPost[]) => {
+      const seen = new Set<string>();
+      const out: CurrentAffairsPost[] = [];
+      for (const list of [incoming, existing]) {
+        for (const item of list || []) {
+          if (!item) continue;
+          const key = cleanJobId(item.id || item.slug || item.title || '');
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          out.push(item);
+        }
+      }
+      return out;
+    };
+
+    try {
+      const cached = localStorage.getItem('careerdiary_ca') || sessionStorage.getItem('careerdiary_ca');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setPosts(prev => mergeCaLists(parsed, prev));
+        }
+      }
+    } catch (_) {}
+
+    const isAdminUser = typeof window !== 'undefined' && (
+      localStorage.getItem('career_diary_admin') === 'true' ||
+      window.location.search.includes('admin')
+    );
+
+    const lastFetch = Number(localStorage.getItem('careerdiary_ca_ts') || 0);
+    const isCacheFresh = (Date.now() - lastFetch) < 300000;
+
+    const saveCache = (items: CurrentAffairsPost[]) => {
+      try {
+        localStorage.setItem('careerdiary_ca', JSON.stringify(items));
+        localStorage.setItem('careerdiary_ca_ts', String(Date.now()));
+        sessionStorage.setItem('careerdiary_ca', JSON.stringify(items));
+      } catch (_) {}
+    };
+
+    if (isAdminUser) {
+      fetchCurrentAffairsOnce(true).then(fresh => {
+        if (active && Array.isArray(fresh) && fresh.length > 0) {
+          saveCache(fresh);
+          setPosts(prev => mergeCaLists(fresh, prev));
+        }
+      }).catch(() => {});
+    } else if (!isCacheFresh) {
+      fetch('/api/current-affairs')
+        .then(res => res.ok ? res.json() : Promise.reject())
+        .then(fresh => {
+          if (active && Array.isArray(fresh) && fresh.length > 0) {
+            saveCache(fresh);
+            setPosts(prev => mergeCaLists(fresh, prev));
+          }
+        })
+        .catch(() => {
+          fetchCurrentAffairsOnce(false).then(fresh => {
+            if (active && Array.isArray(fresh) && fresh.length > 0) {
+              saveCache(fresh);
+              setPosts(prev => mergeCaLists(fresh, prev));
+            }
+          }).catch(() => {});
+        });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const categories = ['ALL', 'Daily Current Affairs', 'Monthly Current Affairs', 'GK Questions', 'Exam Special'];
 

@@ -1,7 +1,7 @@
 import { fetchCurrentAffairsOnce } from '../../firebase';
 import CurrentAffairsListingClient from '../../components/CurrentAffairsListingClient';
 
-export const revalidate = 3600; // 1-hour ISR cache protects Firestore quota
+export const dynamic = 'force-dynamic'; // Served live via Worker with 5-min Cloudflare edge-cached fetchCurrentAffairsOnce
 
 export const metadata = {
   title: 'Daily Current Affairs 2026 – Today GK Questions, MCQs & Daily Notes in Hindi | Career Diary',
