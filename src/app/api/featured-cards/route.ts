@@ -7,7 +7,7 @@ export async function GET() {
     const slots = await fetchFeaturedCardsServer();
     return Response.json(slots || [], {
       headers: {
-        'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600',
+        'Cache-Control': 'public, max-age=120, s-maxage=300, stale-while-revalidate=600',
         'Access-Control-Allow-Origin': '*',
       },
     });

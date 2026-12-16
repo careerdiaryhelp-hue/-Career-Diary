@@ -7,7 +7,7 @@ import Footer from './Footer';
 import JobColumnsGrid from './JobColumnsGrid';
 import { Dis2Ad, Ds3Ad, SidebarAd } from './AdSenseBanner';
 import { getJobUrl, getJobsForCategory } from '../data/categoryHelpers';
-import { subscribeToFirestoreJobs } from '../firebase';
+import { fetchFirestoreJobsOnce } from '../firebase';
 import { mergeAndSortJobs } from '../utils/jobsService';
 
 export default function CategoryPageClient({ categoryKey, title, subtitle, initialJobs = [] }) {
@@ -34,13 +34,25 @@ export default function CategoryPageClient({ categoryKey, title, subtitle, initi
       window.location.search.includes('admin')
     );
 
-    // 1-minute client throttle: delivers rapid updates across browsers while protecting Firebase quota
+    // 5-minute client throttle: matches edge cache TTL while protecting Firebase quota
     const lastFetch = Number(localStorage.getItem('careerdiary_live_jobs_ts') || 0);
-    const isCacheFresh = (Date.now() - lastFetch) < 60000;
+    const isCacheFresh = (Date.now() - lastFetch) < 300000;
 
-    if (!isCacheFresh || isAdminUser) {
+    if (isAdminUser) {
+      fetchFirestoreJobsOnce(true).then(freshPosts => {
+        if (active && Array.isArray(freshPosts) && freshPosts.length > 0) {
+          try {
+            localStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
+            localStorage.setItem('careerdiary_live_jobs_ts', String(Date.now()));
+            sessionStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
+          } catch (_) {}
+          const catPosts = getJobsForCategory(freshPosts, categoryKey);
+          setJobs(prev => mergeAndSortJobs(catPosts, prev));
+        }
+      }).catch(() => {});
+    } else if (!isCacheFresh) {
       // 2. Fetch fresh live jobs from /api/jobs for ALL browsers
-      fetch('/api/jobs', isAdminUser ? { cache: 'no-store' } : undefined)
+      fetch('/api/jobs')
         .then(res => res.ok ? res.json() : Promise.reject())
         .then(freshPosts => {
           if (active && Array.isArray(freshPosts) && freshPosts.length > 0) {
@@ -54,40 +66,22 @@ export default function CategoryPageClient({ categoryKey, title, subtitle, initi
           }
         })
         .catch(() => {
-          import('../firebase').then(({ fetchFirestoreJobsOnce }) => {
-            fetchFirestoreJobsOnce(isAdminUser).then(freshPosts => {
-              if (active && Array.isArray(freshPosts) && freshPosts.length > 0) {
-                try {
-                  localStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
-                  localStorage.setItem('careerdiary_live_jobs_ts', String(Date.now()));
-                  sessionStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
-                } catch (_) {}
-                const catPosts = getJobsForCategory(freshPosts, categoryKey);
-                setJobs(prev => mergeAndSortJobs(catPosts, prev));
-              }
-            }).catch(() => {});
+          fetchFirestoreJobsOnce(false).then(freshPosts => {
+            if (active && Array.isArray(freshPosts) && freshPosts.length > 0) {
+              try {
+                localStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
+                localStorage.setItem('careerdiary_live_jobs_ts', String(Date.now()));
+                sessionStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
+              } catch (_) {}
+              const catPosts = getJobsForCategory(freshPosts, categoryKey);
+              setJobs(prev => mergeAndSortJobs(catPosts, prev));
+            }
           }).catch(() => {});
         });
     }
 
-    let unsubscribe = null;
-    if (isAdminUser) {
-      unsubscribe = subscribeToFirestoreJobs((firestorePosts) => {
-        if (active && Array.isArray(firestorePosts) && firestorePosts.length > 0) {
-          try {
-            localStorage.setItem('careerdiary_live_jobs', JSON.stringify(firestorePosts));
-            localStorage.setItem('careerdiary_live_jobs_ts', String(Date.now()));
-            sessionStorage.setItem('careerdiary_live_jobs', JSON.stringify(firestorePosts));
-          } catch (_) {}
-          const catPosts = getJobsForCategory(firestorePosts, categoryKey);
-          setJobs(prev => mergeAndSortJobs(catPosts, prev));
-        }
-      }, (err) => console.warn(err), 150);
-    }
-
     return () => {
       active = false;
-      if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, [categoryKey]);
 

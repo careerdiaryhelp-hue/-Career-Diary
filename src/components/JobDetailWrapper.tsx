@@ -54,7 +54,7 @@ export default function JobDetailWrapper({ job: initialJob, allJobs = [], slug =
 
     if (needsLiveFetch) {
       import('../firebase').then(({ fetchFirestoreJobById }) => {
-        fetchFirestoreJobById(clean).then(liveDoc => {
+        fetchFirestoreJobById(clean, 'jobs', isAdminUser).then(liveDoc => {
           if (liveDoc && (liveDoc.content || liveDoc.htmlContent || liveDoc.title || liveDoc.faqImage)) {
             setJob(prev => {
               if (!prev) return liveDoc;

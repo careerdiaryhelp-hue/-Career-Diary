@@ -4,7 +4,7 @@ import Header from './Header';
 import Navbar from './Navbar';
 import Footer from './Footer';
 import TopOnlineFormsPage from '../views/TopOnlineFormsPage';
-import { fetchTopOnlineFormsServer, subscribeToTopForms } from '../firebase';
+import { fetchTopOnlineFormsServer } from '../firebase';
 
 export default function TopOnlineFormsClient({ initialJobs = [], fallbackJobs = [] }) {
   const [forms, setForms] = useState(() => (Array.isArray(initialJobs) ? initialJobs : []));
@@ -29,13 +29,24 @@ export default function TopOnlineFormsClient({ initialJobs = [], fallbackJobs = 
       window.location.search.includes('admin')
     );
 
-    // 1-minute client throttle: delivers rapid updates across browsers while protecting Firebase quota
+    // 5-minute client throttle: matches edge cache TTL while protecting Firebase quota
     const lastFetch = Number(localStorage.getItem('careerdiary_top_forms_ts') || 0);
-    const isCacheFresh = (Date.now() - lastFetch) < 60000;
+    const isCacheFresh = (Date.now() - lastFetch) < 300000;
 
-    if (!isCacheFresh || isAdminUser) {
+    if (isAdminUser) {
+      fetchTopOnlineFormsServer(true).then((fresh) => {
+        if (active && Array.isArray(fresh) && fresh.length > 0) {
+          try {
+            localStorage.setItem('careerdiary_top_forms', JSON.stringify(fresh));
+            localStorage.setItem('careerdiary_top_forms_ts', String(Date.now()));
+            sessionStorage.setItem('careerdiary_top_forms', JSON.stringify(fresh));
+          } catch (_) {}
+          setForms(fresh);
+        }
+      }).catch(() => {});
+    } else if (!isCacheFresh) {
       // 2. Fetch fresh top forms from /api/top-forms for ALL browsers
-      fetch('/api/top-forms', isAdminUser ? { cache: 'no-store' } : undefined)
+      fetch('/api/top-forms')
         .then(res => res.ok ? res.json() : Promise.reject())
         .then(fresh => {
           if (active && Array.isArray(fresh) && fresh.length > 0) {
@@ -48,7 +59,7 @@ export default function TopOnlineFormsClient({ initialJobs = [], fallbackJobs = 
           }
         })
         .catch(() => {
-          fetchTopOnlineFormsServer().then((fresh) => {
+          fetchTopOnlineFormsServer(false).then((fresh) => {
             if (active && Array.isArray(fresh) && fresh.length > 0) {
               try {
                 localStorage.setItem('careerdiary_top_forms', JSON.stringify(fresh));
@@ -61,23 +72,8 @@ export default function TopOnlineFormsClient({ initialJobs = [], fallbackJobs = 
         });
     }
 
-    let unsub = null;
-    if (isAdminUser) {
-      unsub = subscribeToTopForms((livePosts) => {
-        if (active && Array.isArray(livePosts) && livePosts.length > 0) {
-          try {
-            localStorage.setItem('careerdiary_top_forms', JSON.stringify(livePosts));
-            localStorage.setItem('careerdiary_top_forms_ts', String(Date.now()));
-            sessionStorage.setItem('careerdiary_top_forms', JSON.stringify(livePosts));
-          } catch (_) {}
-          setForms(livePosts);
-        }
-      });
-    }
-
     return () => {
       active = false;
-      if (typeof unsub === 'function') unsub();
     };
   }, [initialJobs]);
 

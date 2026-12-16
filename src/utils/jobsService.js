@@ -1,8 +1,24 @@
 import { cache } from 'react';
 // Removed sync initialJobs import to prevent worker bundle bloat
-import { cleanJobId, fetchFirestoreJobsOnce, fetchFirestoreJobById } from '../firebase.js';
+import {
+  cleanJobId,
+  fetchFirestoreJobsOnce,
+  fetchFirestoreJobById,
+  isJobsSummaryLoaded,
+  hasJobInFirestoreSummary,
+} from '../firebase.js';
 
 export { cleanJobId };
+
+const IGNORED_SLUG_EXT_RE = /\.(php|env|git|txt|xml|json|png|jpe?g|gif|webp|svg|ico|css|js|map|woff2?|ttf|zip|tar|gz|sql|bak|log|asp|aspx|cgi|jsp|ya?ml|ini|conf)$/i;
+const IGNORED_SLUG_PREFIX_RE = /^(wp-|xmlrpc|phpmyadmin|cgi-bin|\.well-known|autodiscover|apple-touch-icon|favicon)/i;
+
+export function isIgnoredBotOrAssetSlug(slug) {
+  if (!slug || typeof slug !== 'string') return true;
+  const trimmed = slug.trim();
+  if (!trimmed || trimmed.length > 300) return true;
+  return IGNORED_SLUG_EXT_RE.test(trimmed) || IGNORED_SLUG_PREFIX_RE.test(trimmed);
+}
 
 // Returns the full absolute URL for OpenGraph / WhatsApp / Telegram sharing preview
 export function getSocialImageUrl(job, slug = '') {
@@ -425,8 +441,9 @@ export async function getTopRecentJobsSummary(limit = 15) {
 
 // React cache deduplicates calls within the same request lifecycle (e.g. generateMetadata + Page)
 export const getJobBySlug = cache(async (slug) => {
-  if (!slug) return null;
+  if (!slug || isIgnoredBotOrAssetSlug(slug)) return null;
   const clean = cleanJobId(slug);
+  if (!clean) return null;
   const lowerSlug = String(slug).toLowerCase().trim();
 
   const isDraft = (j) => j && (j.status === 'Draft' || j.status === 'draft');
@@ -480,48 +497,64 @@ export const getJobBySlug = cache(async (slug) => {
     });
   }
 
-  // 4. If matched in static jobs: check targeted single document in Firestore (only 1 read, negative cached 10m)
-  // Ensures admin edits and uploaded FAQ images appear without reading 35 documents on every page view!
+  // Load 1-read edge-cached summary doc so we know which jobs exist in Firestore
+  let liveJobs = [];
+  try {
+    liveJobs = await fetchFirestoreJobsOnce();
+  } catch (_) {}
+
+  // 4. If matched in static jobs: skip per-doc Firestore fetch unless it exists in settings_jobsSummary (or summary not yet loaded)
   if (match) {
-    try {
-      const liveDoc = await fetchFirestoreJobById(clean);
-      if (liveDoc) {
-        if (isDraft(liveDoc)) return null;
-        return {
-          ...match,
-          ...liveDoc,
-          content: liveDoc.content || liveDoc.htmlContent || match.content,
-          htmlContent: liveDoc.htmlContent || liveDoc.content || match.htmlContent,
-          faqImage: liveDoc.faqImage || liveDoc.postImage || liveDoc.bannerImage || match.faqImage || '',
-          postImage: liveDoc.postImage || liveDoc.faqImage || liveDoc.bannerImage || match.postImage || '',
-          bannerImage: liveDoc.bannerImage || liveDoc.faqImage || liveDoc.postImage || match.bannerImage || '',
-          faqImageLink: liveDoc.faqImageLink || match.faqImageLink || '',
-          faqImageCaption: liveDoc.faqImageCaption || match.faqImageCaption || '',
-        };
-      }
-    } catch (_) {}
+    const matchClean = cleanJobId(match.id || match.slug || clean);
+    const shouldCheckLive = !isJobsSummaryLoaded() || hasJobInFirestoreSummary(clean) || (matchClean && hasJobInFirestoreSummary(matchClean));
+    if (shouldCheckLive) {
+      try {
+        const liveDoc = await fetchFirestoreJobById(matchClean || clean);
+        if (liveDoc) {
+          if (isDraft(liveDoc)) return null;
+          return {
+            ...match,
+            ...liveDoc,
+            content: liveDoc.content || liveDoc.htmlContent || match.content,
+            htmlContent: liveDoc.htmlContent || liveDoc.content || match.htmlContent,
+            faqImage: liveDoc.faqImage || liveDoc.postImage || liveDoc.bannerImage || match.faqImage || '',
+            postImage: liveDoc.postImage || liveDoc.faqImage || liveDoc.bannerImage || match.postImage || '',
+            bannerImage: liveDoc.bannerImage || liveDoc.faqImage || liveDoc.postImage || match.bannerImage || '',
+            faqImageLink: liveDoc.faqImageLink || match.faqImageLink || '',
+            faqImageCaption: liveDoc.faqImageCaption || match.faqImageCaption || '',
+          };
+        }
+      } catch (_) {}
+    }
     return isDraft(match) ? null : match;
   }
 
-  // 5. If not in static database: query Firestore single document by ID (1 read, edge cached)
+  // 5. Check edge-cached live jobs summary (covers custom slugs & newly published posts without extra queries)
+  const liveMatch = (liveJobs || []).find(j => {
+    if (!j) return false;
+    const jId = cleanJobId(j.id || '');
+    const jSlug = cleanJobId(j.slug || '');
+    const jTitle = cleanJobId(j.title || '');
+    return jId === clean || jSlug === clean || (jTitle && jTitle === clean);
+  });
+
+  if (liveMatch && !isDraft(liveMatch)) {
+    try {
+      const targetId = cleanJobId(liveMatch.id || liveMatch.slug || clean);
+      const fullDoc = await fetchFirestoreJobById(targetId);
+      if (fullDoc) {
+        if (isDraft(fullDoc)) return null;
+        return { ...liveMatch, ...fullDoc };
+      }
+    } catch (_) {}
+    return liveMatch;
+  }
+
+  // 6. Single-doc edge-cached lookup (covers posts published in the last 5m before summary cache refresh; 404s cached 30m)
   try {
     const directDoc = await fetchFirestoreJobById(clean);
     if (directDoc && (directDoc.content || directDoc.htmlContent || directDoc.title)) {
       return isDraft(directDoc) ? null : directDoc;
-    }
-  } catch (_) {}
-
-  // 6. Last resort fallback for newly published post with custom slug
-  try {
-    const liveJobs = await fetchFirestoreJobsOnce();
-    const liveMatch = liveJobs.find(j => {
-      if (!j) return false;
-      const jId = cleanJobId(j.id || '');
-      const jSlug = cleanJobId(j.slug || '');
-      return jId === clean || jSlug === clean;
-    });
-    if (liveMatch && !isDraft(liveMatch)) {
-      return liveMatch;
     }
   } catch (_) {}
 

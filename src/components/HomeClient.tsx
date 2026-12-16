@@ -14,7 +14,12 @@ import AdminLoginModal from './AdminLoginModal';
 import { DisplayAd, Dis2Ad, SidebarAd } from './AdSenseBanner';
 import { mergeAndSortJobs } from '../utils/jobsService';
 import { getInitialJobs } from '../data/initialJobs';
-import { subscribeToFirestoreJobs, subscribeToBreakingNews, subscribeToFeaturedCards, cleanJobId } from '../firebase';
+import {
+  cleanJobId,
+  fetchFirestoreJobsOnce,
+  fetchBreakingNewsServer,
+  fetchFeaturedCardsServer,
+} from '../firebase';
 import {
   isResult,
   isAnswerKey,
@@ -78,13 +83,37 @@ export default function HomeClient({ initialJobs = [], initialNews = [], initial
       window.location.search.includes('admin')
     );
 
-    // 1-minute client throttle: delivers rapid updates across browsers while protecting Firebase quota
+    // 5-minute client throttle: matches edge cache TTL while protecting Firebase quota
     const lastFetch = Number(localStorage.getItem('careerdiary_live_jobs_ts') || 0);
-    const isCacheFresh = (Date.now() - lastFetch) < 60000;
+    const isCacheFresh = (Date.now() - lastFetch) < 300000;
 
-    if (!isCacheFresh || isAdminUser) {
+    if (isAdminUser) {
+      // Admin preview: single-doc REST fetches (3 reads total instead of 1,200+ snapshot reads)
+      fetchFirestoreJobsOnce(true).then(freshPosts => {
+        if (active && Array.isArray(freshPosts) && freshPosts.length > 0) {
+          try {
+            localStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
+            localStorage.setItem('careerdiary_live_jobs_ts', String(Date.now()));
+            sessionStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
+          } catch (_) {}
+          setJobs(prev => mergeAndSortJobs(freshPosts, prev));
+        }
+      }).catch(() => {});
+
+      fetchBreakingNewsServer(true).then(newsData => {
+        if (active && Array.isArray(newsData) && newsData.length > 0) {
+          setBreakingNews(newsData);
+        }
+      }).catch(() => {});
+
+      fetchFeaturedCardsServer(true).then(slotsData => {
+        if (active) {
+          setFeaturedCards(Array.isArray(slotsData) && slotsData.length > 0 ? slotsData : null);
+        }
+      }).catch(() => {});
+    } else if (!isCacheFresh) {
       // 2. Fetch fresh live jobs from /api/jobs for ALL browsers (works in Chrome, Vivo, Samsung, Firefox, Safari)
-      fetch('/api/jobs', isAdminUser ? { cache: 'no-store' } : undefined)
+      fetch('/api/jobs')
         .then(res => res.ok ? res.json() : Promise.reject())
         .then(freshPosts => {
           if (active && Array.isArray(freshPosts) && freshPosts.length > 0) {
@@ -97,23 +126,20 @@ export default function HomeClient({ initialJobs = [], initialNews = [], initial
           }
         })
         .catch(() => {
-          // Fallback: direct REST query from Firestore if API route is unreachable
-          import('../firebase').then(({ fetchFirestoreJobsOnce }) => {
-            fetchFirestoreJobsOnce(isAdminUser).then(freshPosts => {
-              if (active && Array.isArray(freshPosts) && freshPosts.length > 0) {
-                try {
-                  localStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
-                  localStorage.setItem('careerdiary_live_jobs_ts', String(Date.now()));
-                  sessionStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
-                } catch (_) {}
-                setJobs(prev => mergeAndSortJobs(freshPosts, prev));
-              }
-            }).catch(() => {});
+          fetchFirestoreJobsOnce(false).then(freshPosts => {
+            if (active && Array.isArray(freshPosts) && freshPosts.length > 0) {
+              try {
+                localStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
+                localStorage.setItem('careerdiary_live_jobs_ts', String(Date.now()));
+                sessionStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
+              } catch (_) {}
+              setJobs(prev => mergeAndSortJobs(freshPosts, prev));
+            }
           }).catch(() => {});
         });
 
       // 3. Fetch fresh breaking news from /api/news for ALL browsers
-      fetch('/api/news', isAdminUser ? { cache: 'no-store' } : undefined)
+      fetch('/api/news')
         .then(res => res.ok ? res.json() : Promise.reject())
         .then(newsData => {
           if (active && Array.isArray(newsData) && newsData.length > 0) {
@@ -125,17 +151,15 @@ export default function HomeClient({ initialJobs = [], initialNews = [], initial
           }
         })
         .catch(() => {
-          import('../firebase').then(({ fetchBreakingNewsServer }) => {
-            fetchBreakingNewsServer().then(newsData => {
-              if (active && Array.isArray(newsData) && newsData.length > 0) {
-                setBreakingNews(newsData);
-              }
-            }).catch(() => {});
+          fetchBreakingNewsServer(false).then(newsData => {
+            if (active && Array.isArray(newsData) && newsData.length > 0) {
+              setBreakingNews(newsData);
+            }
           }).catch(() => {});
         });
 
       // 4. Fetch fresh Featured Top Cards (8 slots) from /api/featured-cards
-      fetch('/api/featured-cards', isAdminUser ? { cache: 'no-store' } : undefined)
+      fetch('/api/featured-cards')
         .then(res => res.ok ? res.json() : Promise.reject())
         .then(slotsData => {
           if (!active || !Array.isArray(slotsData)) return;
@@ -154,50 +178,16 @@ export default function HomeClient({ initialJobs = [], initialNews = [], initial
           }
         })
         .catch(() => {
-          import('../firebase').then(({ fetchFeaturedCardsServer }) => {
-            fetchFeaturedCardsServer(isAdminUser).then(slotsData => {
-              if (active) {
-                setFeaturedCards(Array.isArray(slotsData) && slotsData.length > 0 ? slotsData : null);
-              }
-            }).catch(() => {});
+          fetchFeaturedCardsServer(false).then(slotsData => {
+            if (active) {
+              setFeaturedCards(Array.isArray(slotsData) && slotsData.length > 0 ? slotsData : null);
+            }
           }).catch(() => {});
         });
     }
 
-    // 5. Admin Real-time Listener (for live preview while editing in admin dashboard)
-    let unsubNews = null;
-    let unsubJobs = null;
-    let unsubFeatured = null;
-    if (isAdminUser) {
-      unsubNews = subscribeToBreakingNews((newsData) => {
-        if (active && Array.isArray(newsData) && newsData.length > 0) {
-          setBreakingNews(newsData);
-        }
-      });
-
-      unsubFeatured = subscribeToFeaturedCards((slotsData) => {
-        if (active) {
-          setFeaturedCards(Array.isArray(slotsData) && slotsData.length > 0 ? slotsData : null);
-        }
-      });
-
-      unsubJobs = subscribeToFirestoreJobs((firestorePosts) => {
-        if (active && Array.isArray(firestorePosts) && firestorePosts.length > 0) {
-          try {
-            localStorage.setItem('careerdiary_live_jobs', JSON.stringify(firestorePosts));
-            localStorage.setItem('careerdiary_live_jobs_ts', String(Date.now()));
-            sessionStorage.setItem('careerdiary_live_jobs', JSON.stringify(firestorePosts));
-          } catch (_) {}
-          setJobs(prev => mergeAndSortJobs(firestorePosts, prev));
-        }
-      }, (err) => console.warn(err), 1200);
-    }
-
     return () => {
       active = false;
-      if (typeof unsubNews === 'function') unsubNews();
-      if (typeof unsubJobs === 'function') unsubJobs();
-      if (typeof unsubFeatured === 'function') unsubFeatured();
     };
   }, [initialJobs]);
 

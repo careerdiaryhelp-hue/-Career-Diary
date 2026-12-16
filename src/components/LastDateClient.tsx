@@ -5,7 +5,7 @@ import Navbar from './Navbar';
 import Footer from './Footer';
 import LastDateJobsPage from '../views/LastDateJobsPage';
 import { getJobUrl } from '../data/categoryHelpers';
-import { subscribeToFirestoreJobs } from '../firebase';
+import { fetchFirestoreJobsOnce } from '../firebase';
 import { mergeAndSortJobs } from '../utils/jobsService';
 
 export default function LastDateClient({ jobs: initialJobs = [] }) {
@@ -31,13 +31,24 @@ export default function LastDateClient({ jobs: initialJobs = [] }) {
       window.location.search.includes('admin')
     );
 
-    // 1-minute client throttle: delivers rapid updates across browsers while protecting Firebase quota
+    // 5-minute client throttle: matches edge cache TTL while protecting Firebase quota
     const lastFetch = Number(localStorage.getItem('careerdiary_live_jobs_ts') || 0);
-    const isCacheFresh = (Date.now() - lastFetch) < 60000;
+    const isCacheFresh = (Date.now() - lastFetch) < 300000;
 
-    if (!isCacheFresh || isAdminUser) {
+    if (isAdminUser) {
+      fetchFirestoreJobsOnce(true).then(freshPosts => {
+        if (active && Array.isArray(freshPosts) && freshPosts.length > 0) {
+          try {
+            localStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
+            localStorage.setItem('careerdiary_live_jobs_ts', String(Date.now()));
+            sessionStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
+          } catch (_) {}
+          setJobs(prev => mergeAndSortJobs(freshPosts, prev));
+        }
+      }).catch(() => {});
+    } else if (!isCacheFresh) {
       // 2. Fetch fresh live jobs from /api/jobs for ALL browsers
-      fetch('/api/jobs', isAdminUser ? { cache: 'no-store' } : undefined)
+      fetch('/api/jobs')
         .then(res => res.ok ? res.json() : Promise.reject())
         .then(freshPosts => {
           if (active && Array.isArray(freshPosts) && freshPosts.length > 0) {
@@ -50,38 +61,21 @@ export default function LastDateClient({ jobs: initialJobs = [] }) {
           }
         })
         .catch(() => {
-          import('../firebase').then(({ fetchFirestoreJobsOnce }) => {
-            fetchFirestoreJobsOnce(isAdminUser).then(freshPosts => {
-              if (active && Array.isArray(freshPosts) && freshPosts.length > 0) {
-                try {
-                  localStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
-                  localStorage.setItem('careerdiary_live_jobs_ts', String(Date.now()));
-                  sessionStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
-                } catch (_) {}
-                setJobs(prev => mergeAndSortJobs(freshPosts, prev));
-              }
-            }).catch(() => {});
+          fetchFirestoreJobsOnce(false).then(freshPosts => {
+            if (active && Array.isArray(freshPosts) && freshPosts.length > 0) {
+              try {
+                localStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
+                localStorage.setItem('careerdiary_live_jobs_ts', String(Date.now()));
+                sessionStorage.setItem('careerdiary_live_jobs', JSON.stringify(freshPosts));
+              } catch (_) {}
+              setJobs(prev => mergeAndSortJobs(freshPosts, prev));
+            }
           }).catch(() => {});
         });
     }
 
-    let unsub = null;
-    if (isAdminUser) {
-      unsub = subscribeToFirestoreJobs((firestorePosts) => {
-        if (active && Array.isArray(firestorePosts) && firestorePosts.length > 0) {
-          try {
-            localStorage.setItem('careerdiary_live_jobs', JSON.stringify(firestorePosts));
-            localStorage.setItem('careerdiary_live_jobs_ts', String(Date.now()));
-            sessionStorage.setItem('careerdiary_live_jobs', JSON.stringify(firestorePosts));
-          } catch (_) {}
-          setJobs(prev => mergeAndSortJobs(firestorePosts, prev));
-        }
-      }, (err) => console.warn(err), 150);
-    }
-
     return () => {
       active = false;
-      if (typeof unsub === 'function') unsub();
     };
   }, []);
 

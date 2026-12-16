@@ -15,7 +15,8 @@ import {
   subscribeToFeaturedCards,
   saveFeaturedCardsToFirestore,
   retryPendingSaves,
-  clearLiveJobsBrowserCache
+  clearLiveJobsBrowserCache,
+  syncJobsSummaryDoc
 } from '../../firebase';
 
 const DEFAULT_CATEGORIES = [
@@ -186,6 +187,9 @@ export default function AdminPage() {
           getInitialJobs().then(staticJobs => {
             if (active) setJobs(() => mergeAndSortJobs([...reconciledDrafts, ...firestorePosts], staticJobs));
           });
+
+          // Automatically bootstrap/heal the 1-read jobs/settings_jobsSummary doc
+          syncJobsSummaryDoc(firestorePosts).catch(() => {});
         }
       },
       undefined,

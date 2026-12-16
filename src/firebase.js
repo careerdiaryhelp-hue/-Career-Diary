@@ -284,6 +284,8 @@ export async function publishJobToFirestore(job, skipQueue = false) {
       topFormsCache = { data: [], timestamp: 0 };
       DOC_MEM_CACHE.delete(`jobs/${safeId}`);
       clearLiveJobsBrowserCache();
+      // Keep jobs/settings_jobsSummary synchronized (1-read listing cache doc)
+      await upsertJobInSummaryDoc(db, safeJob).catch(() => {});
       // Success — remove from pending queue if it was there
       removePendingSave(safeId);
       return { success: true, cleanId: safeId };
@@ -325,6 +327,7 @@ export async function deleteJobFromFirestore(jobId) {
     topFormsCache = { data: [], timestamp: 0 };
     DOC_MEM_CACHE.delete(`jobs/${safeId}`);
     clearLiveJobsBrowserCache();
+    await removeJobFromSummaryDoc(db, safeId).catch(() => {});
     return { success: true };
   } catch (error) {
     console.error('Error deleting job from Firestore:', error);
@@ -541,6 +544,8 @@ let memoryCache = {
   data: null,
   timestamp: 0,
   quotaExceededUntil: 0,
+  summaryDocAvailable: false,
+  idMap: null,
 };
 
 let breakingNewsCache = {
@@ -559,6 +564,57 @@ let topFormsCache = {
   timestamp: 0,
 };
 
+const EDGE_CACHE_ORIGIN = 'https://careerdiary.in/__cf_cache/';
+const IN_FLIGHT_REQUESTS = new Map();
+
+function getEdgeCache() {
+  try {
+    if (typeof window === 'undefined' && typeof caches !== 'undefined' && caches && caches.default) {
+      return caches.default;
+    }
+  } catch (_) {}
+  return null;
+}
+
+async function readEdgeCacheJson(cacheKey) {
+  const edgeCache = getEdgeCache();
+  if (!edgeCache) return null;
+  try {
+    const match = await edgeCache.match(`${EDGE_CACHE_ORIGIN}${cacheKey}`);
+    if (match && match.ok) {
+      return await match.json();
+    }
+  } catch (_) {}
+  return null;
+}
+
+async function writeEdgeCacheJson(cacheKey, payload, ttlSeconds) {
+  const edgeCache = getEdgeCache();
+  if (!edgeCache || ttlSeconds <= 0) return;
+  try {
+    const res = new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': `public, max-age=${ttlSeconds}`,
+      },
+    });
+    await edgeCache.put(`${EDGE_CACHE_ORIGIN}${cacheKey}`, res);
+  } catch (_) {}
+}
+
+function withInFlightDedup(key, factory) {
+  const existing = IN_FLIGHT_REQUESTS.get(key);
+  if (existing) return existing;
+  const promise = Promise.resolve()
+    .then(factory)
+    .finally(() => {
+      IN_FLIGHT_REQUESTS.delete(key);
+    });
+  IN_FLIGHT_REQUESTS.set(key, promise);
+  return promise;
+}
+
 const FIRESTORE_LIST_FIELDS = [
   'id', 'slug', 'title', 'category', 'secondaryCategories', 'badge', 'postDate', 'updatedAt',
   'displayOrder', 'order', 'pinned', 'state', 'qualification', 'vacancies',
@@ -571,7 +627,6 @@ const FIRESTORE_LIST_FIELDS = [
   'bannerColor', 'status', 'isBreakingNews', 'isTopForm',
   'aliases', 'howToFill', 'faqImage', 'faqImageLink', 'postImage', 'bannerImage'
 ];
-const MASK_QUERY = FIRESTORE_LIST_FIELDS.map(f => `mask.fieldPaths=${encodeURIComponent(f)}`).join('&');
 
 let pendingFetch = null;
 
@@ -591,6 +646,217 @@ function isValidJobListDoc(doc) {
     doc.status !== 'Draft' &&
     doc.status !== 'draft'
   );
+}
+
+function keepSafeImageRef(val) {
+  if (!val || typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.length > 500) return '';
+  return trimmed;
+}
+
+function buildJobSummaryItem(job) {
+  if (!job || !job.title) return null;
+  const safeId = cleanJobId(job.id || job.slug || job.title);
+  if (!safeId) return null;
+  const shortInfoRaw = typeof job.shortInfo === 'string' ? job.shortInfo.trim() : '';
+  const importantDates = job.importantDates && typeof job.importantDates === 'object'
+    ? (() => {
+        try {
+          return JSON.stringify(job.importantDates).length <= 600 ? job.importantDates : null;
+        } catch (_) { return null; }
+      })()
+    : null;
+
+  return {
+    id: safeId,
+    slug: cleanJobId(job.slug || safeId) || safeId,
+    title: String(job.title).slice(0, 240),
+    postName: String(job.postName || job.title).slice(0, 240),
+    organization: String(job.organization || '').slice(0, 140),
+    category: job.category || '',
+    secondaryCategories: Array.isArray(job.secondaryCategories) ? job.secondaryCategories.slice(0, 8) : [],
+    badge: job.badge || '',
+    postDate: job.postDate || '',
+    postUpdateDate: job.postUpdateDate || job.updateDate || '',
+    updatedAt: job.updatedAt || '',
+    lastDate: job.lastDate || job.appLast || job.importantDates?.lastDate || '',
+    appLast: job.appLast || job.lastDate || '',
+    appStart: job.appStart || '',
+    examDate: job.examDate || '',
+    featured: Boolean(job.featured || job.isFeatured),
+    isFeatured: Boolean(job.featured || job.isFeatured),
+    isTopCard: Boolean(job.isTopCard),
+    isLatest: Boolean(job.isLatest),
+    isLatestUpdate: Boolean(job.isLatestUpdate),
+    isBreakingNews: Boolean(job.isBreakingNews),
+    isTopForm: Boolean(job.isTopForm),
+    bannerColor: job.bannerColor || '',
+    pinned: Boolean(job.pinned),
+    displayOrder: Number(job.displayOrder) || 0,
+    latestOrder: Number(job.latestOrder) || 0,
+    featuredOrder: Number.isFinite(Number(job.featuredOrder)) && job.featuredOrder !== null && job.featuredOrder !== '' ? Number(job.featuredOrder) : 0,
+    featuredSlot: typeof job.featuredSlot === 'number' && Number.isFinite(job.featuredSlot) ? job.featuredSlot : null,
+    order: Number(job.order) || 0,
+    link: typeof job.link === 'string' ? job.link.slice(0, 400) : '',
+    url: typeof job.url === 'string' ? job.url.slice(0, 400) : '',
+    permalink: typeof job.permalink === 'string' ? job.permalink.slice(0, 400) : '',
+    isExternal: Boolean(job.isExternal),
+    directLink: typeof job.directLink === 'string' ? job.directLink.slice(0, 400) : '',
+    state: job.state || 'All India',
+    status: job.status || 'Active Notification',
+    shortInfo: shortInfoRaw.length > 280 ? `${shortInfoRaw.slice(0, 277)}...` : shortInfoRaw,
+    importantDates,
+    faqImage: keepSafeImageRef(job.faqImage),
+    postImage: keepSafeImageRef(job.postImage),
+    bannerImage: keepSafeImageRef(job.bannerImage),
+    faqImageLink: keepSafeImageRef(job.faqImageLink),
+    aliases: Array.isArray(job.aliases) ? job.aliases.slice(0, 5) : [],
+  };
+}
+
+function buildJobsSummaryPayload(jobsList, existingIdMap = null) {
+  const valid = (Array.isArray(jobsList) ? jobsList : []).filter(isValidJobListDoc);
+  const idMap = { ...(existingIdMap && typeof existingIdMap === 'object' ? existingIdMap : {}) };
+
+  const deduped = new Map();
+  for (const j of valid) {
+    const item = buildJobSummaryItem(j);
+    if (!item) continue;
+    idMap[item.id] = item.updatedAt || j.updatedAt || '';
+    const existing = deduped.get(item.id);
+    if (!existing || String(item.updatedAt || '') > String(existing.updatedAt || '')) {
+      deduped.set(item.id, item);
+    }
+  }
+
+  const allItems = Array.from(deduped.values()).sort((a, b) => {
+    const aSpecial = a.isFeatured || a.isTopCard || a.isTopForm || a.pinned ? 1 : 0;
+    const bSpecial = b.isFeatured || b.isTopCard || b.isTopForm || b.pinned ? 1 : 0;
+    if (aSpecial !== bSpecial) return bSpecial - aSpecial;
+    return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+  });
+
+  // Cap at 220 items and < 750KB to stay safely under Firestore's 1 MiB document limit
+  let items = allItems.slice(0, 220);
+  while (items.length > 20 && JSON.stringify({ items, idMap }).length > 750000) {
+    items = items.slice(0, Math.floor(items.length * 0.85));
+  }
+
+  return {
+    id: 'settings_jobsSummary',
+    items,
+    idMap,
+    totalCount: items.length,
+    updatedAt: new Date().toISOString(),
+    isSystemDoc: true,
+  };
+}
+
+async function upsertJobInSummaryDoc(db, jobDoc) {
+  if (!db || !jobDoc) return;
+  const { doc, getDoc, setDoc } = await import('firebase/firestore');
+  const summaryRef = doc(db, 'jobs', 'settings_jobsSummary');
+  let existingItems = [];
+  let existingIdMap = {};
+  try {
+    const snap = await getDoc(summaryRef);
+    if (snap.exists()) {
+      const d = snap.data();
+      if (Array.isArray(d.items)) existingItems = d.items;
+      if (d.idMap && typeof d.idMap === 'object') existingIdMap = d.idMap;
+    }
+  } catch (_) {}
+
+  const safeId = cleanJobId(jobDoc.id || jobDoc.slug || jobDoc.title);
+  if (!safeId) return;
+
+  const isDraft = jobDoc.status === 'Draft' || jobDoc.status === 'draft';
+  const filteredItems = existingItems.filter(p => cleanJobId(p?.id || p?.slug || '') !== safeId);
+  if (isDraft) {
+    delete existingIdMap[safeId];
+  }
+
+  const nextList = isDraft ? filteredItems : [jobDoc, ...filteredItems];
+  const payload = buildJobsSummaryPayload(nextList, existingIdMap);
+  await setDoc(summaryRef, sanitizeFirestoreData(payload));
+}
+
+async function removeJobFromSummaryDoc(db, safeId) {
+  if (!db || !safeId) return;
+  const { doc, getDoc, setDoc } = await import('firebase/firestore');
+  const summaryRef = doc(db, 'jobs', 'settings_jobsSummary');
+  try {
+    const snap = await getDoc(summaryRef);
+    if (!snap.exists()) return;
+    const d = snap.data();
+    const existingItems = Array.isArray(d.items) ? d.items : [];
+    const existingIdMap = d.idMap && typeof d.idMap === 'object' ? { ...d.idMap } : {};
+    delete existingIdMap[safeId];
+    const filteredItems = existingItems.filter(p => cleanJobId(p?.id || p?.slug || '') !== safeId);
+    const payload = buildJobsSummaryPayload(filteredItems, existingIdMap);
+    await setDoc(summaryRef, sanitizeFirestoreData(payload));
+  } catch (_) {}
+}
+
+// Syncs jobs/settings_jobsSummary from Admin Dashboard (writes only if stale or missing)
+let _hasSyncedSummaryThisSession = false;
+export async function syncJobsSummaryDoc(firestorePosts, force = false) {
+  if (typeof window === 'undefined') return { synced: false };
+  if (!force && _hasSyncedSummaryThisSession) return { synced: false, skipped: true };
+  const valid = (Array.isArray(firestorePosts) ? firestorePosts : []).filter(isValidJobListDoc);
+  if (valid.length === 0) return { synced: false };
+
+  try {
+    const db = await getClientDb();
+    if (!db) return { synced: false };
+    const { doc, getDoc, setDoc } = await import('firebase/firestore');
+    const summaryRef = doc(db, 'jobs', 'settings_jobsSummary');
+    const snap = await getDoc(summaryRef);
+
+    const nextPayload = buildJobsSummaryPayload(valid);
+    if (!force && snap.exists()) {
+      const cur = snap.data();
+      const curMap = cur?.idMap && typeof cur.idMap === 'object' ? cur.idMap : {};
+      const nextMap = nextPayload.idMap;
+      const curKeys = Object.keys(curMap);
+      const nextKeys = Object.keys(nextMap);
+      const isSame =
+        curKeys.length === nextKeys.length &&
+        Array.isArray(cur?.items) &&
+        cur.items.length === nextPayload.items.length &&
+        nextKeys.every(k => curMap[k] === nextMap[k]);
+      if (isSame) {
+        _hasSyncedSummaryThisSession = true;
+        return { synced: false, upToDate: true };
+      }
+    }
+
+    await setDoc(summaryRef, sanitizeFirestoreData(nextPayload));
+    _hasSyncedSummaryThisSession = true;
+    memoryCache.data = null;
+    memoryCache.timestamp = 0;
+    return { synced: true, count: nextPayload.items.length };
+  } catch (e) {
+    console.warn('Could not sync settings_jobsSummary:', e);
+    return { synced: false, error: e };
+  }
+}
+
+export function isJobsSummaryLoaded() {
+  return Boolean(memoryCache.summaryDocAvailable);
+}
+
+export function hasJobInFirestoreSummary(docId) {
+  if (!docId || !memoryCache.summaryDocAvailable) return true; // conservative if summary doc not yet active
+  const clean = cleanJobId(docId);
+  if (memoryCache.idMap && Object.prototype.hasOwnProperty.call(memoryCache.idMap, clean)) {
+    return true;
+  }
+  if (Array.isArray(memoryCache.data)) {
+    return memoryCache.data.some(j => cleanJobId(j?.id || j?.slug || '') === clean);
+  }
+  return false;
 }
 
 async function runFirestoreJobsQuery(structuredQuery, forceFresh = false) {
@@ -635,7 +901,7 @@ async function runFirestoreJobsQuery(structuredQuery, forceFresh = false) {
   }
 }
 
-// Fetch all jobs once (fast REST fetch with 2-minute memory cache, quota backoff, and concurrency lock)
+// Fetch all jobs once (1-read settings_jobsSummary with 5-minute memory + Cloudflare PoP edge cache)
 export async function fetchFirestoreJobsOnce(forceFresh = false) {
   const now = Date.now();
   if (now < memoryCache.quotaExceededUntil) {
@@ -645,16 +911,65 @@ export async function fetchFirestoreJobsOnce(forceFresh = false) {
   if (!forceFresh && memoryCache.data && (now - memoryCache.timestamp < 300000)) {
     return memoryCache.data;
   }
-  if (!forceFresh && pendingFetch) {
-    return pendingFetch;
-  }
 
-  pendingFetch = (async () => {
+  const runFetch = async () => {
     try {
-      const selectFields = { fields: FIRESTORE_LIST_FIELDS.map(f => ({ fieldPath: f })) };
+      if (!forceFresh) {
+        const edgeHit = await readEdgeCacheJson('jobs_summary_v1');
+        if (edgeHit && Array.isArray(edgeHit.items)) {
+          memoryCache = {
+            data: edgeHit.items,
+            timestamp: Date.now(),
+            quotaExceededUntil: 0,
+            summaryDocAvailable: Boolean(edgeHit.summaryDocAvailable),
+            idMap: edgeHit.idMap || null,
+          };
+          return edgeHit.items;
+        }
+      }
 
-      // Run recent jobs query (limit 200 so ts_*/ca_* chunks do not crowd out real jobs)
-      // plus dedicated featured jobs query (ensures all featured posts always stay synced).
+      // 1. Primary path: single GET read of jobs/settings_jobsSummary (1 read instead of 150!)
+      const summaryController = new AbortController();
+      const summaryTimeout = setTimeout(() => summaryController.abort(), 8000);
+      const summaryRes = await fetch(
+        `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_jobsSummary`,
+        {
+          signal: summaryController.signal,
+          ...(forceFresh ? { cache: 'no-store' } : { cf: { cacheTtl: 300, cacheEverything: true } }),
+        }
+      );
+      clearTimeout(summaryTimeout);
+
+      if (summaryRes.status === 429 || summaryRes.status === 403) {
+        memoryCache.quotaExceededUntil = Date.now() + (60 * 60 * 1000);
+        console.warn('Firebase Firestore quota exceeded (429). Using static data fallback for 60m.');
+        return memoryCache.data || [];
+      }
+
+      if (summaryRes.ok) {
+        const raw = await summaryRes.json();
+        const doc = parseFirestoreDoc(raw);
+        if (Array.isArray(doc?.items)) {
+          const validItems = doc.items.filter(isValidJobListDoc);
+          const idMap = doc.idMap && typeof doc.idMap === 'object' ? doc.idMap : null;
+          memoryCache = {
+            data: validItems,
+            timestamp: Date.now(),
+            quotaExceededUntil: 0,
+            summaryDocAvailable: true,
+            idMap,
+          };
+          await writeEdgeCacheJson('jobs_summary_v1', {
+            items: validItems,
+            idMap,
+            summaryDocAvailable: true,
+          }, 300);
+          return validItems;
+        }
+      }
+
+      // 2. Bootstrap fallback ONLY if settings_jobsSummary doesn't exist yet (404)
+      const selectFields = { fields: FIRESTORE_LIST_FIELDS.map(f => ({ fieldPath: f })) };
       const recentQuery = {
         from: [{ collectionId: 'jobs' }],
         orderBy: [{ field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' }],
@@ -697,21 +1012,29 @@ export async function fetchFirestoreJobsOnce(forceFresh = false) {
         data: parsed,
         timestamp: Date.now(),
         quotaExceededUntil: 0,
+        summaryDocAvailable: false,
+        idMap: null,
       };
+      await writeEdgeCacheJson('jobs_summary_v1', {
+        items: parsed,
+        idMap: null,
+        summaryDocAvailable: false,
+      }, 300);
       return parsed;
     } catch (e) {
-      const isRateLimit = String(e.message || '').includes('429') || String(e.message || '').includes('Too Many');
+      const isRateLimit = String(e?.message || '').includes('429') || String(e?.message || '').includes('Too Many');
       if (isRateLimit) {
         memoryCache.quotaExceededUntil = Date.now() + (60 * 60 * 1000);
       }
       if (memoryCache.data) return memoryCache.data;
       return [];
-    } finally {
-      pendingFetch = null;
     }
-  })();
+  };
 
-  return pendingFetch;
+  if (forceFresh) {
+    return runFetch();
+  }
+  return withInFlightDedup('jobs_summary_v1', runFetch);
 }
 
 const DOC_MEM_CACHE = new Map();
@@ -721,149 +1044,220 @@ export function isFirestoreQuotaExceeded() {
   return Date.now() < memoryCache.quotaExceededUntil;
 }
 
-// Caches both hits (10m) and misses (negative caching 10m) to eliminate repetitive 404 queries
-export async function fetchFirestoreJobById(docId, collection = 'jobs') {
+// Caches both hits (30m) and misses (negative caching 30m) in memory & Cloudflare Edge Cache
+export async function fetchFirestoreJobById(docId, collection = 'jobs', forceFresh = false) {
   if (!docId) return null;
   const clean = cleanJobId(docId);
+  if (!clean) return null;
   const cacheKey = `${collection}/${clean}`;
+  const edgeKey = `doc_${encodeURIComponent(collection)}_${encodeURIComponent(clean)}`;
   const now = Date.now();
   const cached = DOC_MEM_CACHE.get(cacheKey);
+
+  const tryBrowserSdkFallback = async () => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const clientDb = await getClientDb();
+      if (!clientDb) return null;
+      const { doc: fsDoc, getDoc } = await import('firebase/firestore');
+      const snap = await getDoc(fsDoc(clientDb, collection, clean));
+      if (snap.exists()) {
+        const sdkData = snap.data();
+        DOC_MEM_CACHE.set(cacheKey, { time: Date.now(), data: sdkData });
+        return sdkData;
+      }
+    } catch (_) {}
+    return null;
+  };
+
   if (now < memoryCache.quotaExceededUntil) {
     if (cached?.data) return cached.data;
-    if (typeof window !== 'undefined' && db) {
-      try {
-        const snap = await getDoc(doc(db, collection, clean));
-        if (snap.exists()) {
-          const sdkData = snap.data();
-          DOC_MEM_CACHE.set(cacheKey, { time: now, data: sdkData });
-          return sdkData;
-        }
-      } catch (_) {}
-    }
-    return null;
+    return tryBrowserSdkFallback();
   }
-  if (cached && (now - cached.time < 1800000)) {
+
+  if (!forceFresh && cached && (now - cached.time < 1800000)) {
     return cached.data;
   }
-  try {
-    const res = await fetch(
-      `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/${collection}/${clean}?key=${firebaseConfig.apiKey}`,
-      { 
-        cf: { cacheTtl: 3600, cacheEverything: true }
+
+  const runFetch = async () => {
+    try {
+      if (!forceFresh) {
+        const edgeHit = await readEdgeCacheJson(edgeKey);
+        if (edgeHit && typeof edgeHit.found === 'boolean') {
+          const val = edgeHit.found ? edgeHit.doc : null;
+          DOC_MEM_CACHE.set(cacheKey, { time: Date.now(), data: val });
+          return val;
+        }
       }
-    );
-    if (res.status === 429 || res.status === 403) {
-      memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const res = await fetch(
+        `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/${collection}/${clean}?key=${firebaseConfig.apiKey}`,
+        {
+          signal: controller.signal,
+          ...(forceFresh ? { cache: 'no-store' } : { cf: { cacheTtl: 1800, cacheEverything: true } }),
+        }
+      );
+      clearTimeout(timeoutId);
+
+      if (res.status === 429 || res.status === 403) {
+        memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
+        if (cached?.data) return cached.data;
+        return tryBrowserSdkFallback();
+      }
+      if (!res.ok) {
+        if (cached?.data) return cached.data;
+        // Negative-cache 404 lookups for 30m in both isolate memory and Cloudflare PoP edge cache
+        DOC_MEM_CACHE.set(cacheKey, { time: Date.now(), data: null });
+        if (res.status === 404) {
+          await writeEdgeCacheJson(edgeKey, { found: false, doc: null }, 1800);
+        }
+        return null;
+      }
+      const data = await res.json();
+      const parsed = parseFirestoreDoc(data);
+      DOC_MEM_CACHE.set(cacheKey, { time: Date.now(), data: parsed });
+      await writeEdgeCacheJson(edgeKey, { found: true, doc: parsed }, 1800);
+      return parsed;
+    } catch (e) {
       if (cached?.data) return cached.data;
-      if (typeof window !== 'undefined' && db) {
-        try {
-          const snap = await getDoc(doc(db, collection, clean));
-          if (snap.exists()) {
-            const sdkData = snap.data();
-            DOC_MEM_CACHE.set(cacheKey, { time: now, data: sdkData });
-            return sdkData;
-          }
-        } catch (_) {}
-      }
+      DOC_MEM_CACHE.set(cacheKey, { time: Date.now(), data: null });
       return null;
     }
-    if (!res.ok) {
-      if (cached?.data) return cached.data;
-      // Cache negative lookup for 10 minutes so non-existent URLs don't burn Firestore quota
-      DOC_MEM_CACHE.set(cacheKey, { time: now, data: null });
-      return null;
-    }
-    const data = await res.json();
-    const parsed = parseFirestoreDoc(data);
-    DOC_MEM_CACHE.set(cacheKey, { time: now, data: parsed });
-    return parsed;
-  } catch (e) {
-    if (cached?.data) return cached.data;
-    DOC_MEM_CACHE.set(cacheKey, { time: now, data: null });
-    return null;
+  };
+
+  if (forceFresh) {
+    return runFetch();
   }
+  return withInFlightDedup(edgeKey, runFetch);
 }
 
-// Fetch Breaking News array from Firestore REST (server-side support with 120s memory cache)
-export async function fetchBreakingNewsServer() {
+// Fetch Breaking News array from Firestore REST (5-minute memory & Cloudflare edge cache)
+export async function fetchBreakingNewsServer(forceFresh = false) {
   const now = Date.now();
-  if (breakingNewsCache.data.length > 0 && (now - breakingNewsCache.timestamp < 120000)) {
+  if (!forceFresh && breakingNewsCache.data.length > 0 && (now - breakingNewsCache.timestamp < 300000)) {
     return breakingNewsCache.data;
   }
   if (now < memoryCache.quotaExceededUntil) {
     return breakingNewsCache.data;
   }
-  try {
-    const res = await fetch(
-      `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_breakingNews`,
-      { 
-        cf: { cacheTtl: 120, cacheEverything: true }
-      }
-    );
-    if (res.status === 429) {
-      memoryCache.quotaExceededUntil = Date.now() + (60 * 60 * 1000);
-      return breakingNewsCache.data;
-    }
-    if (res.ok) {
-      const data = await res.json();
-      const doc = parseFirestoreDoc(data);
-      if (Array.isArray(doc.items) && doc.items.length > 0) {
-        breakingNewsCache = { data: doc.items, timestamp: now };
-        return doc.items;
-      }
-    }
-  } catch (e) {}
 
-  return breakingNewsCache.data;
+  const runFetch = async () => {
+    try {
+      if (!forceFresh) {
+        const edgeHit = await readEdgeCacheJson('breaking_news_v1');
+        if (edgeHit && Array.isArray(edgeHit.items)) {
+          breakingNewsCache = { data: edgeHit.items, timestamp: Date.now() };
+          return edgeHit.items;
+        }
+      }
+
+      const res = await fetch(
+        `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_breakingNews`,
+        forceFresh ? { cache: 'no-store' } : { cf: { cacheTtl: 300, cacheEverything: true } }
+      );
+      if (res.status === 429 || res.status === 403) {
+        memoryCache.quotaExceededUntil = Date.now() + (60 * 60 * 1000);
+        return breakingNewsCache.data;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        const doc = parseFirestoreDoc(data);
+        if (Array.isArray(doc.items) && doc.items.length > 0) {
+          breakingNewsCache = { data: doc.items, timestamp: Date.now() };
+          await writeEdgeCacheJson('breaking_news_v1', { items: doc.items }, 300);
+          return doc.items;
+        }
+      }
+    } catch (e) {}
+    return breakingNewsCache.data;
+  };
+
+  if (forceFresh) return runFetch();
+  return withInFlightDedup('breaking_news_v1', runFetch);
 }
 
-// Fetch Featured Top Cards 8-slot configuration from Firestore REST (1 read, 30s cache)
+// Fetch Featured Top Cards 8-slot configuration from Firestore REST (1 read, 5-minute edge & memory cache)
 export async function fetchFeaturedCardsServer(forceFresh = false) {
   const now = Date.now();
-  if (!forceFresh && featuredCardsCache.hasLoaded && (now - featuredCardsCache.timestamp < 30000)) {
+  if (!forceFresh && featuredCardsCache.hasLoaded && (now - featuredCardsCache.timestamp < 300000)) {
     return featuredCardsCache.data;
   }
   if (now < memoryCache.quotaExceededUntil) {
     return featuredCardsCache.data;
   }
-  try {
-    const fetchOpts = forceFresh
-      ? { cache: 'no-store' }
-      : { cf: { cacheTtl: 30, cacheEverything: true } };
-    const res = await fetch(
-      `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_featuredCards`,
-      fetchOpts
-    );
-    if (res.status === 429) {
-      memoryCache.quotaExceededUntil = Date.now() + (60 * 60 * 1000);
-      return featuredCardsCache.data;
-    }
-    if (res.status === 404) {
-      featuredCardsCache = { data: null, timestamp: now, hasLoaded: true };
-      return null;
-    }
-    if (res.ok) {
-      const data = await res.json();
-      const doc = parseFirestoreDoc(data);
-      const slots = Array.isArray(doc.slots) && doc.slots.length > 0 ? doc.slots : null;
-      featuredCardsCache = { data: slots, timestamp: now, hasLoaded: true };
-      return slots;
-    }
-  } catch (e) {}
 
-  return featuredCardsCache.data;
+  const runFetch = async () => {
+    try {
+      if (!forceFresh) {
+        const edgeHit = await readEdgeCacheJson('featured_cards_v1');
+        if (edgeHit && 'slots' in edgeHit) {
+          featuredCardsCache = { data: edgeHit.slots, timestamp: Date.now(), hasLoaded: true };
+          return edgeHit.slots;
+        }
+      }
+
+      const fetchOpts = forceFresh
+        ? { cache: 'no-store' }
+        : { cf: { cacheTtl: 300, cacheEverything: true } };
+      const res = await fetch(
+        `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_featuredCards`,
+        fetchOpts
+      );
+      if (res.status === 429 || res.status === 403) {
+        memoryCache.quotaExceededUntil = Date.now() + (60 * 60 * 1000);
+        return featuredCardsCache.data;
+      }
+      if (res.status === 404) {
+        featuredCardsCache = { data: null, timestamp: Date.now(), hasLoaded: true };
+        await writeEdgeCacheJson('featured_cards_v1', { slots: null }, 300);
+        return null;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        const doc = parseFirestoreDoc(data);
+        const slots = Array.isArray(doc.slots) && doc.slots.length > 0 ? doc.slots : null;
+        featuredCardsCache = { data: slots, timestamp: Date.now(), hasLoaded: true };
+        await writeEdgeCacheJson('featured_cards_v1', { slots }, 300);
+        return slots;
+      }
+    } catch (e) {}
+    return featuredCardsCache.data;
+  };
+
+  if (forceFresh) return runFetch();
+  return withInFlightDedup('featured_cards_v1', runFetch);
 }
 
-// Fetch jobs marked with isTopForm: true directly from Firestore REST (with 2-minute memory cache)
-export async function fetchTopOnlineFormsServer() {
+// Fetch jobs marked with isTopForm: true (0 extra reads when settings_jobsSummary is active)
+export async function fetchTopOnlineFormsServer(forceFresh = false) {
   const now = Date.now();
-  if (topFormsCache.data.length > 0 && (now - topFormsCache.timestamp < 120000)) {
+  if (!forceFresh && topFormsCache.data.length > 0 && (now - topFormsCache.timestamp < 300000)) {
     return topFormsCache.data;
   }
   if (now < memoryCache.quotaExceededUntil) {
     return topFormsCache.data;
   }
+
   try {
+    const allLive = await fetchFirestoreJobsOnce(forceFresh);
+    const fromSummary = (allLive || []).filter(doc =>
+      doc && doc.id && doc.title && doc.isTopForm && doc.status !== 'Draft' && doc.status !== 'draft'
+    );
+    if (memoryCache.summaryDocAvailable || fromSummary.length > 0) {
+      topFormsCache = { data: fromSummary, timestamp: Date.now() };
+      return fromSummary;
+    }
+
+    if (!forceFresh) {
+      const edgeHit = await readEdgeCacheJson('top_forms_v1');
+      if (edgeHit && Array.isArray(edgeHit.items)) {
+        topFormsCache = { data: edgeHit.items, timestamp: Date.now() };
+        return edgeHit.items;
+      }
+    }
+
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
     const url = `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents:runQuery`;
@@ -885,10 +1279,10 @@ export async function fetchTopOnlineFormsServer() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(query),
       signal: controller.signal,
-      cf: { cacheTtl: 120, cacheEverything: true }
+      ...(forceFresh ? { cache: 'no-store' } : {}),
     });
     clearTimeout(timeoutId);
-    if (res.status === 429) {
+    if (res.status === 429 || res.status === 403) {
       memoryCache.quotaExceededUntil = Date.now() + (60 * 60 * 1000);
       return topFormsCache.data;
     }
@@ -900,7 +1294,8 @@ export async function fetchTopOnlineFormsServer() {
       .map(item => parseFirestoreDoc(item.document))
       .filter(doc => doc && doc.id && doc.title && doc.status !== 'Draft' && doc.status !== 'draft');
     if (parsed.length > 0) {
-      topFormsCache = { data: parsed, timestamp: now };
+      topFormsCache = { data: parsed, timestamp: Date.now() };
+      await writeEdgeCacheJson('top_forms_v1', { items: parsed }, 300);
     }
     return parsed;
   } catch (e) {
@@ -1224,36 +1619,45 @@ export async function fetchCurrentAffairsOnce() {
 
   const { initialCurrentAffairs } = await import('./data/initialCurrentAffairs.js');
 
-  try {
-    const res = await fetch(
-      `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_currentAffairs`,
-      {
-        cf: { cacheTtl: 3600, cacheEverything: true }
+  return withInFlightDedup('current_affairs_v1', async () => {
+    try {
+      const edgeHit = await readEdgeCacheJson('current_affairs_v1');
+      if (edgeHit && Array.isArray(edgeHit.items)) {
+        caCache = { data: edgeHit.items, timestamp: Date.now() };
+        return edgeHit.items;
       }
-    );
 
-    if (res.status === 429 || res.status === 403) {
-      memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
-      if (caCache.data) return caCache.data;
-    } else if (res.ok) {
-      const data = await res.json();
-      const parsed = parseFirestoreDoc(data);
-      if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
-        const merged = [...parsed.items];
-        const seen = new Set(parsed.items.map(p => p.id || p.slug));
-        (initialCurrentAffairs || []).forEach(p => {
-          const key = p.id || p.slug;
-          if (!seen.has(key)) merged.push(p);
-        });
-        caCache = { data: merged, timestamp: now };
-        return merged;
+      const res = await fetch(
+        `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_currentAffairs`,
+        {
+          cf: { cacheTtl: 1800, cacheEverything: true }
+        }
+      );
+
+      if (res.status === 429 || res.status === 403) {
+        memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
+        if (caCache.data) return caCache.data;
+      } else if (res.ok) {
+        const data = await res.json();
+        const parsed = parseFirestoreDoc(data);
+        if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
+          const merged = [...parsed.items];
+          const seen = new Set(parsed.items.map(p => p.id || p.slug));
+          (initialCurrentAffairs || []).forEach(p => {
+            const key = p.id || p.slug;
+            if (!seen.has(key)) merged.push(p);
+          });
+          caCache = { data: merged, timestamp: Date.now() };
+          await writeEdgeCacheJson('current_affairs_v1', { items: merged }, 1800);
+          return merged;
+        }
       }
+    } catch (e) {
+      console.warn('Could not fetch settings_currentAffairs REST:', e);
     }
-  } catch (e) {
-    console.warn('Could not fetch settings_currentAffairs REST:', e);
-  }
 
-  return caCache.data || initialCurrentAffairs || [];
+    return caCache.data || initialCurrentAffairs || [];
+  });
 }
 
 export async function fetchCurrentAffairsBySlug(slug) {
@@ -1572,36 +1976,45 @@ export async function fetchPyqOnce() {
 
   const { initialPyq } = await import('./data/initialPyq.js');
 
-  try {
-    const res = await fetch(
-      `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_pyq`,
-      {
-        cf: { cacheTtl: 3600, cacheEverything: true }
+  return withInFlightDedup('pyq_v1', async () => {
+    try {
+      const edgeHit = await readEdgeCacheJson('pyq_v1');
+      if (edgeHit && Array.isArray(edgeHit.items)) {
+        pyqCache = { data: edgeHit.items, timestamp: Date.now() };
+        return edgeHit.items;
       }
-    );
 
-    if (res.status === 429 || res.status === 403) {
-      memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
-      if (pyqCache.data) return pyqCache.data;
-    } else if (res.ok) {
-      const data = await res.json();
-      const parsed = parseFirestoreDoc(data);
-      if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
-        const merged = [...parsed.items];
-        const seen = new Set(parsed.items.map(p => p.id || p.slug));
-        (initialPyq || []).forEach(p => {
-          const key = p.id || p.slug;
-          if (!seen.has(key)) merged.push(p);
-        });
-        pyqCache = { data: merged, timestamp: now };
-        return merged;
+      const res = await fetch(
+        `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_pyq`,
+        {
+          cf: { cacheTtl: 1800, cacheEverything: true }
+        }
+      );
+
+      if (res.status === 429 || res.status === 403) {
+        memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
+        if (pyqCache.data) return pyqCache.data;
+      } else if (res.ok) {
+        const data = await res.json();
+        const parsed = parseFirestoreDoc(data);
+        if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
+          const merged = [...parsed.items];
+          const seen = new Set(parsed.items.map(p => p.id || p.slug));
+          (initialPyq || []).forEach(p => {
+            const key = p.id || p.slug;
+            if (!seen.has(key)) merged.push(p);
+          });
+          pyqCache = { data: merged, timestamp: Date.now() };
+          await writeEdgeCacheJson('pyq_v1', { items: merged }, 1800);
+          return merged;
+        }
       }
+    } catch (e) {
+      console.warn('Could not fetch settings_pyq REST:', e);
     }
-  } catch (e) {
-    console.warn('Could not fetch settings_pyq REST:', e);
-  }
 
-  return pyqCache.data || initialPyq || [];
+    return pyqCache.data || initialPyq || [];
+  });
 }
 
 export async function fetchPyqBySlug(slug) {
@@ -1916,39 +2329,54 @@ export function subscribeToTestSeries(onUpdate, onError) {
 
 export async function fetchTestSeriesOnce() {
   const now = Date.now();
-  if (testSeriesCache.data && now - testSeriesCache.timestamp < 60000) {
+  if (testSeriesCache.data && now - testSeriesCache.timestamp < 900000) {
+    return testSeriesCache.data;
+  }
+  if (now < memoryCache.quotaExceededUntil && testSeriesCache.data) {
     return testSeriesCache.data;
   }
 
   const { initialTestSeries } = await import('./data/initialTestSeries.js');
 
-  try {
-    const res = await fetch(
-      `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_testSeries`,
-      {
-        cf: { cacheTtl: 120, cacheEverything: true }
+  return withInFlightDedup('test_series_v1', async () => {
+    try {
+      const edgeHit = await readEdgeCacheJson('test_series_v1');
+      if (edgeHit && Array.isArray(edgeHit.items)) {
+        testSeriesCache = { data: edgeHit.items, timestamp: Date.now() };
+        return edgeHit.items;
       }
-    );
 
-    if (res.ok) {
-      const data = await res.json();
-      const parsed = parseFirestoreDoc(data);
-      if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
-        const merged = [...parsed.items];
-        const seen = new Set(parsed.items.map(p => p.id || p.slug));
-        (initialTestSeries || []).forEach(p => {
-          const key = p.id || p.slug;
-          if (!seen.has(key)) merged.push(p);
-        });
-        testSeriesCache = { data: merged, timestamp: now };
-        return merged;
+      const res = await fetch(
+        `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_testSeries`,
+        {
+          cf: { cacheTtl: 900, cacheEverything: true }
+        }
+      );
+
+      if (res.status === 429 || res.status === 403) {
+        memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
+        if (testSeriesCache.data) return testSeriesCache.data;
+      } else if (res.ok) {
+        const data = await res.json();
+        const parsed = parseFirestoreDoc(data);
+        if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
+          const merged = [...parsed.items];
+          const seen = new Set(parsed.items.map(p => p.id || p.slug));
+          (initialTestSeries || []).forEach(p => {
+            const key = p.id || p.slug;
+            if (!seen.has(key)) merged.push(p);
+          });
+          testSeriesCache = { data: merged, timestamp: Date.now() };
+          await writeEdgeCacheJson('test_series_v1', { items: merged }, 900);
+          return merged;
+        }
       }
+    } catch (e) {
+      console.warn('Could not fetch settings_testSeries REST:', e);
     }
-  } catch (e) {
-    console.warn('Could not fetch settings_testSeries REST:', e);
-  }
 
-  return initialTestSeries || [];
+    return testSeriesCache.data || initialTestSeries || [];
+  });
 }
 
 export async function fetchTestSeriesBySlug(slug) {

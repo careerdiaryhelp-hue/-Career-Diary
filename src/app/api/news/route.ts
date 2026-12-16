@@ -7,7 +7,7 @@ export async function GET() {
     const news = await fetchBreakingNewsServer();
     return Response.json(news, {
       headers: {
-        'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600',
+        'Cache-Control': 'public, max-age=120, s-maxage=300, stale-while-revalidate=600',
         'Access-Control-Allow-Origin': '*',
       },
     });
