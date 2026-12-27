@@ -4,6 +4,7 @@ import { usePathname } from 'next/navigation';
 import { canServeAds, isLocalDev } from '../utils/adShield';
 
 export default function AdSenseBanner({
+  client = 'ca-pub-2108299943580613',
   slot = '7208581106',
   format = 'auto',
   layout = null,
@@ -14,6 +15,7 @@ export default function AdSenseBanner({
   minHeight = '250px',
   label = 'ADVERTISEMENT'
 }: {
+  client?: string;
   slot?: string;
   format?: string;
   layout?: string | null;
@@ -43,19 +45,19 @@ export default function AdSenseBanner({
     const checkStatus = () => {
       if (!isMounted || !el) return;
       const status = el.getAttribute('data-ad-status');
-      const hasIframe = Boolean(el.querySelector('iframe'));
+      const iframe = el.querySelector('iframe') as HTMLIFrameElement | null;
+      const iframeRect = iframe ? iframe.getBoundingClientRect() : null;
+      const iframeStyle = iframe ? window.getComputedStyle(iframe) : null;
+      const hasVisibleIframe =
+        Boolean(iframe) &&
+        Boolean(iframeStyle) &&
+        iframeStyle!.display !== 'none' &&
+        iframeStyle!.visibility !== 'hidden' &&
+        Boolean(iframeRect) &&
+        iframeRect!.height >= 50 &&
+        iframeRect!.width >= 100;
 
-      if (status === 'filled' || hasIframe) {
-        if (loggedStatusRef.current !== 'filled') {
-          loggedStatusRef.current = 'filled';
-          console.log(
-            `%c[AdSense]%c Slot ${slot} FILLED successfully`,
-            'color: #16a34a; font-weight: bold;',
-            'color: inherit;'
-          );
-        }
-        setAdStatus('filled');
-      } else if (status === 'unfilled') {
+      if (status === 'unfilled') {
         if (loggedStatusRef.current !== 'unfilled') {
           loggedStatusRef.current = 'unfilled';
           console.warn(
@@ -65,6 +67,16 @@ export default function AdSenseBanner({
           );
         }
         setAdStatus('unfilled');
+      } else if (status === 'filled' && hasVisibleIframe) {
+        if (loggedStatusRef.current !== 'filled') {
+          loggedStatusRef.current = 'filled';
+          console.log(
+            `%c[AdSense]%c Slot ${slot} FILLED successfully`,
+            'color: #16a34a; font-weight: bold;',
+            'color: inherit;'
+          );
+        }
+        setAdStatus('filled');
       }
     };
 
@@ -85,12 +97,17 @@ export default function AdSenseBanner({
       checkStatus();
     }, 300);
 
+    // Reset state when route/slot changes
+    setAdStatus('loading');
+    loggedStatusRef.current = null;
+
     // Generous 12s safety timeout: only if Google completely fails to bid or fill, mark unfilled
     safetyTimer = setTimeout(() => {
       if (!isMounted || !el) return;
-      const hasIframe = Boolean(el.querySelector('iframe'));
+      const iframe = el.querySelector('iframe') as HTMLIFrameElement | null;
+      const rect = iframe ? iframe.getBoundingClientRect() : null;
       const status = el.getAttribute('data-ad-status');
-      if (!hasIframe && status !== 'filled') {
+      if (status !== 'filled' || !rect || rect.height < 50) {
         if (loggedStatusRef.current !== 'unfilled') {
           loggedStatusRef.current = 'unfilled';
           console.warn(
@@ -237,7 +254,7 @@ export default function AdSenseBanner({
             ...(layout ? { textAlign: 'center' } : {}),
             ...insStyle
           }}
-          data-ad-client="ca-pub-2108299943580613"
+          data-ad-client={client || 'ca-pub-2108299943580613'}
           data-ad-slot={slot}
           {...(format ? { 'data-ad-format': format } : {})}
           {...(layout ? { 'data-ad-layout': layout } : {})}
@@ -277,18 +294,18 @@ export function Ds3Ad(props: any) {
   return <DisplayAd slot="6233897431" {...props} />;
 }
 
-// 2. Sidebar Ad (Default Slot 7208581106; override via slot prop e.g. 7208581106 / 6233897431)
-export function SidebarAd({ style, insStyle, slot = '7208581106', ...rest }: any) {
+// 2. Sidebar Ad (Default Slot 7208581106; override via slot/format/responsive props)
+export function SidebarAd({ style, insStyle, slot = '7208581106', format = 'vertical', responsive = 'true', ...rest }: any) {
   return (
     <AdSenseBanner
       slot={slot}
-      format="auto"
-      responsive="true"
+      format={format}
+      responsive={responsive}
       minHeight="600px"
       label="ADVERTISEMENT"
       {...rest}
       style={{ width: '100%', maxWidth: '300px', margin: '0 auto', ...(style || {}) }}
-      insStyle={{ width: '100%', minHeight: '600px', display: 'block', ...(insStyle || {}) }}
+      insStyle={{ width: '100%', minHeight: '600px', display: responsive === 'false' ? 'inline-block' : 'block', ...(insStyle || {}) }}
     />
   );
 }

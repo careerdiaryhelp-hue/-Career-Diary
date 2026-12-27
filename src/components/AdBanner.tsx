@@ -34,6 +34,7 @@ export default function AdBanner({
       style={{ minHeight, ...style }}
     >
       <AdSenseBanner
+        client={adClient}
         slot={adSlot}
         format={adFormat}
         responsive={fullWidthResponsive ? 'true' : 'false'}

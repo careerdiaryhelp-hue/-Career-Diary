@@ -2082,12 +2082,12 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     )}
                   </div>
 
-                    {/* Sponsored Ad after every 5 questions in Study Mode */}
+                    {/* Ad after every 5 questions in Study Mode */}
                     {(idx + 1) % 5 === 0 && (
                       <div key={`study-ad-${idx}`} style={{ margin: '14px 0', textAlign: 'center' }}>
                         <DisplayAd
                           slot={['1202522135', '7208581106', '6233897431'][Math.floor(idx / 5) % 3]}
-                          label="SPONSORED UPDATE"
+                          label="ADVERTISEMENT"
                         />
                       </div>
                     )}

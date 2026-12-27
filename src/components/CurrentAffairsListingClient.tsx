@@ -356,7 +356,7 @@ export default function CurrentAffairsListingClient({ initialPosts = [] }: { ini
                       {/* In-feed Ad after every 3 items */}
                       {(idx + 1) % 3 === 0 && (
                         <div style={{ margin: '8px 0' }}>
-                          <InFeedAd label="SPONSORED" />
+                          <InFeedAd label="ADVERTISEMENT" />
                         </div>
                       )}
                     </React.Fragment>

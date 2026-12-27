@@ -1257,26 +1257,13 @@ export default function CurrentAffairsQuizClient({
                     )}
                   </div>
 
-                  {/* Google AdSense Ad after every 5 questions */}
+                  {/* Google AdSense Ad after every 5 questions (auto-collapses cleanly when unfilled) */}
                   {(idx + 1) % 5 === 0 && (
-                    <div
-                      style={{
-                        background: '#f8fafc',
-                        border: '1.5px dashed #cbd5e1',
-                        borderRadius: '12px',
-                        padding: '14px',
-                        margin: '6px 0',
-                        textAlign: 'center'
-                      }}
-                    >
-                      <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#94a3b8', letterSpacing: '0.08em', marginBottom: '8px' }}>
-                        ADVERTISEMENT
-                      </div>
-                      <SquareAd
-                        slot={['1202522135', '7208581106', '6233897431'][Math.floor(idx / 5) % 3]}
-                        label={null}
-                      />
-                    </div>
+                    <SquareAd
+                      slot={['1202522135', '7208581106', '6233897431'][Math.floor(idx / 5) % 3]}
+                      label="ADVERTISEMENT"
+                      style={{ margin: '10px auto' }}
+                    />
                   )}
                 </React.Fragment>
               );

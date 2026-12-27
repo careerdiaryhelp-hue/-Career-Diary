@@ -313,19 +313,19 @@ export default function JobDetailPage({ job, onBack, allJobs = [], onSelectJob }
     }
 
     // 1. Google Display Banner Ad - Dis2 (Slot 7208581106)
-    const dis2Snippet = `<div class="adsense-banner-wrapper incontent-ad" style="margin: 24px auto; text-align: center;"><div class="ad-label" style="font-size:0.65rem;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;font-weight:600;">ADVERTISEMENT</div><ins class="adsbygoogle" style="display:block;width:100%;min-height:250px;" data-ad-client="ca-pub-2108299943580613" data-ad-slot="7208581106" data-ad-format="auto" data-full-width-responsive="true"></ins></div>`;
+    const dis2Snippet = `<div class="adsense-banner-wrapper incontent-ad" style="margin: 24px auto; text-align: center;"><div class="ad-label" style="display:none;font-size:0.65rem;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;font-weight:600;">ADVERTISEMENT</div><ins class="adsbygoogle" style="display:block;width:100%;min-height:90px;" data-ad-client="ca-pub-2108299943580613" data-ad-slot="7208581106" data-ad-format="auto" data-full-width-responsive="true"></ins></div>`;
 
     // 2. Google In-Article Native Ad Unit 1 (Po - Slot 2022998762)
-    const inArticleSnippet1 = `<div class="adsense-banner-wrapper incontent-ad" style="margin: 24px auto; text-align: center;"><div class="ad-label" style="font-size:0.65rem;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;font-weight:600;">ADVERTISEMENT</div><ins class="adsbygoogle" style="display:block;width:100%;text-align:center;min-height:90px;" data-ad-client="ca-pub-2108299943580613" data-ad-slot="2022998762" data-ad-layout="in-article" data-ad-format="fluid"></ins></div>`;
+    const inArticleSnippet1 = `<div class="adsense-banner-wrapper incontent-ad" style="margin: 24px auto; text-align: center;"><div class="ad-label" style="display:none;font-size:0.65rem;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;font-weight:600;">ADVERTISEMENT</div><ins class="adsbygoogle" style="display:block;width:100%;text-align:center;min-height:90px;" data-ad-client="ca-pub-2108299943580613" data-ad-slot="2022998762" data-ad-layout="in-article" data-ad-format="fluid"></ins></div>`;
 
     // 3. Google Display Banner Ad - Ds3 (Slot 6233897431)
-    const ds3Snippet = `<div class="adsense-banner-wrapper incontent-ad" style="margin: 24px auto; text-align: center;"><div class="ad-label" style="font-size:0.65rem;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;font-weight:600;">ADVERTISEMENT</div><ins class="adsbygoogle" style="display:block;width:100%;min-height:250px;" data-ad-client="ca-pub-2108299943580613" data-ad-slot="6233897431" data-ad-format="auto" data-full-width-responsive="true"></ins></div>`;
+    const ds3Snippet = `<div class="adsense-banner-wrapper incontent-ad" style="margin: 24px auto; text-align: center;"><div class="ad-label" style="display:none;font-size:0.65rem;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;font-weight:600;">ADVERTISEMENT</div><ins class="adsbygoogle" style="display:block;width:100%;min-height:90px;" data-ad-client="ca-pub-2108299943580613" data-ad-slot="6233897431" data-ad-format="auto" data-full-width-responsive="true"></ins></div>`;
 
     // 4. Google In-Article Native Ad Unit 2 (Hg - Slot 1100799336)
-    const inArticleSnippet2 = `<div class="adsense-banner-wrapper incontent-ad" style="margin: 24px auto; text-align: center;"><div class="ad-label" style="font-size:0.65rem;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;font-weight:600;">ADVERTISEMENT</div><ins class="adsbygoogle" style="display:block;width:100%;text-align:center;min-height:90px;" data-ad-client="ca-pub-2108299943580613" data-ad-slot="1100799336" data-ad-layout="in-article" data-ad-format="fluid"></ins></div>`;
+    const inArticleSnippet2 = `<div class="adsense-banner-wrapper incontent-ad" style="margin: 24px auto; text-align: center;"><div class="ad-label" style="display:none;font-size:0.65rem;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;font-weight:600;">ADVERTISEMENT</div><ins class="adsbygoogle" style="display:block;width:100%;text-align:center;min-height:90px;" data-ad-client="ca-pub-2108299943580613" data-ad-slot="1100799336" data-ad-layout="in-article" data-ad-format="fluid"></ins></div>`;
 
     // 5. Google In-Article Native Ad Unit 3 (InPost - Slot 7544533819)
-    const inArticleSnippet3 = `<div class="adsense-banner-wrapper incontent-ad" style="margin: 24px auto; text-align: center;"><div class="ad-label" style="font-size:0.65rem;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;font-weight:600;">ADVERTISEMENT</div><ins class="adsbygoogle" style="display:block;width:100%;text-align:center;min-height:90px;" data-ad-client="ca-pub-2108299943580613" data-ad-slot="7544533819" data-ad-layout="in-article" data-ad-format="fluid"></ins></div>`;
+    const inArticleSnippet3 = `<div class="adsense-banner-wrapper incontent-ad" style="margin: 24px auto; text-align: center;"><div class="ad-label" style="display:none;font-size:0.65rem;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;font-weight:600;">ADVERTISEMENT</div><ins class="adsbygoogle" style="display:block;width:100%;text-align:center;min-height:90px;" data-ad-client="ca-pub-2108299943580613" data-ad-slot="7544533819" data-ad-layout="in-article" data-ad-format="fluid"></ins></div>`;
 
     // Explicitly locate the "Some Useful Important Links" table to ALWAYS place an ad directly above it
     const linksHeaderMatch = sanitizedContent.match(/<t[hd][^>]*>[^<]*(?:some\s+useful\s+important\s+links|some\s+important\s+links|important\s+links)[^<]*<\/t[hd]>/i)
@@ -363,10 +363,10 @@ export default function JobDetailPage({ job, onBack, allJobs = [], onSelectJob }
         candidateIndices.push(tableMatches[mid].index! + tableMatches[mid][0].length);
         candidateIndices.push(tableMatches[nTables - 2].index! + tableMatches[nTables - 2][0].length);
       } else {
-        // 8+ tables (long post with syllabus / detailed rules) -> in-content ads evenly spaced
-        const step = Math.max(2, Math.floor(nTables / 4));
+        // 8+ tables (long post with syllabus / detailed rules) -> cap at 3 in-content ads to keep density clean
+        const step = Math.max(2, Math.floor(nTables / 3));
         for (let i = 0; i < nTables - 1; i += step) {
-          if (candidateIndices.length >= 5) break;
+          if (candidateIndices.length >= 3) break;
           candidateIndices.push(tableMatches[i].index! + tableMatches[i][0].length);
         }
       }
@@ -450,20 +450,40 @@ export default function JobDetailPage({ job, onBack, allJobs = [], onSelectJob }
 
     const timer = setTimeout(tryPushInContentAds, 250);
 
-    // Observer: if Google explicitly reports data-ad-status="unfilled", hide wrapper smoothly
-    const observer = new MutationObserver((mutations) => {
-      mutations.forEach((mutation) => {
-        if (mutation.type === 'attributes' && mutation.attributeName === 'data-ad-status') {
-          const target = mutation.target as HTMLElement | null;
-          if (target && typeof target.getAttribute === 'function' && target.getAttribute('data-ad-status') === 'unfilled') {
-            const wrapper = target.closest ? (target.closest('.adsense-banner-wrapper') as HTMLElement | null) : null;
-            if (wrapper) {
-              wrapper.style.display = 'none';
-              wrapper.style.margin = '0';
-              wrapper.style.height = '0';
-            }
-          }
-        }
+    // Helper to toggle label visibility on fill or collapse wrapper cleanly on unfilled/timeout
+    const collapseWrapper = (adEl: HTMLElement | null) => {
+      const wrapper = adEl?.closest ? (adEl.closest('.adsense-banner-wrapper') as HTMLElement | null) : null;
+      if (wrapper) {
+        wrapper.style.display = 'none';
+        wrapper.style.margin = '0';
+        wrapper.style.height = '0';
+        wrapper.style.minHeight = '0';
+        wrapper.style.overflow = 'hidden';
+      }
+    };
+
+    const syncAdState = (adEl: HTMLElement | null) => {
+      if (!adEl) return false;
+      const status = adEl.getAttribute('data-ad-status');
+      const wrapper = adEl.closest ? (adEl.closest('.adsense-banner-wrapper') as HTMLElement | null) : null;
+      const labelEl = wrapper ? (wrapper.querySelector('.ad-label') as HTMLElement | null) : null;
+      const iframe = adEl.querySelector('iframe') as HTMLIFrameElement | null;
+      const rect = iframe ? iframe.getBoundingClientRect() : null;
+
+      if (status === 'unfilled') {
+        collapseWrapper(adEl);
+        return true;
+      }
+      if (status === 'filled' && rect && rect.height >= 50) {
+        if (labelEl) labelEl.style.display = 'block';
+        return true;
+      }
+      return false;
+    };
+
+    const observer = new MutationObserver(() => {
+      document.querySelectorAll('.sr-rich-html-content ins.adsbygoogle').forEach((ad) => {
+        syncAdState(ad as HTMLElement);
       });
     });
 
@@ -471,13 +491,25 @@ export default function JobDetailPage({ job, onBack, allJobs = [], onSelectJob }
     if (richContentEl) {
       observer.observe(richContentEl, {
         attributes: true,
+        childList: true,
         subtree: true,
         attributeFilter: ['data-ad-status']
       });
     }
 
+    // 12s safety timeout: collapse any ad that failed to fill (e.g., ad blocker / no bid)
+    const safetyTimer = setTimeout(() => {
+      document.querySelectorAll('.sr-rich-html-content ins.adsbygoogle').forEach((ad) => {
+        const adEl = ad as HTMLElement;
+        if (!syncAdState(adEl)) {
+          collapseWrapper(adEl);
+        }
+      });
+    }, 12000);
+
     return () => {
       clearTimeout(timer);
+      clearTimeout(safetyTimer);
       observer.disconnect();
     };
   }, [contentWithAds]);

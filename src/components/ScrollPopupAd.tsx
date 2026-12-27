@@ -22,13 +22,13 @@ export default function ScrollPopupAd() {
     const urlParams = new URLSearchParams(window.location.search);
     const isTestMode = urlParams.get('popup') === '1' || urlParams.get('test_ad') === '1';
 
-    // Cooldown only if explicitly dismissed by user
+    // Cooldown: once per 30 minutes per session when dismissed
     if (!isTestMode) {
       try {
         const closedAt = sessionStorage.getItem('careerdiary_scroll_popup_closed');
         if (closedAt) {
           const timeSince = Date.now() - parseInt(closedAt, 10);
-          if (timeSince < 30000) {
+          if (timeSince < 30 * 60 * 1000) {
             return;
           }
         }
@@ -37,7 +37,6 @@ export default function ScrollPopupAd() {
 
     hasTriggeredRef.current = false;
     let scrollTimer: NodeJS.Timeout | null = null;
-    let fallbackTimer: NodeJS.Timeout | null = null;
 
     const triggerPopup = () => {
       if (hasTriggeredRef.current) return;
@@ -45,7 +44,6 @@ export default function ScrollPopupAd() {
       setIsOpen(true);
       window.removeEventListener('scroll', handleScroll);
       if (scrollTimer) clearTimeout(scrollTimer);
-      if (fallbackTimer) clearTimeout(fallbackTimer);
     };
 
     if (isTestMode) {
@@ -56,32 +54,20 @@ export default function ScrollPopupAd() {
     const handleScroll = () => {
       const scrolled = window.scrollY || document.documentElement.scrollTop || 0;
 
-      // User scrolled down >= 80px, open promptly
-      if (scrolled >= 80) {
+      // Require meaningful scroll depth (>= 400px) so popup never ambushes initial load
+      if (scrolled >= 400) {
         if (scrollTimer) clearTimeout(scrollTimer);
         scrollTimer = setTimeout(() => {
           triggerPopup();
-        }, 300);
-      } else if (scrolled >= 20) {
-        if (!scrollTimer) {
-          scrollTimer = setTimeout(() => {
-            triggerPopup();
-          }, 1000);
-        }
+        }, 400);
       }
     };
 
     window.addEventListener('scroll', handleScroll, { passive: true });
 
-    // Fallback timer: ensure it opens within 4.5s
-    fallbackTimer = setTimeout(() => {
-      triggerPopup();
-    }, 4500);
-
     return () => {
       window.removeEventListener('scroll', handleScroll);
       if (scrollTimer) clearTimeout(scrollTimer);
-      if (fallbackTimer) clearTimeout(fallbackTimer);
     };
   }, [pathname]);
 
@@ -116,12 +102,11 @@ export default function ScrollPopupAd() {
     const checkFilled = () => {
       if (!el) return false;
       const status = el.getAttribute('data-ad-status');
-      if (status === 'filled') return true;
-      const iframe = el.querySelector('iframe');
-      if (iframe && status !== 'unfilled') {
-        return true;
-      }
-      return false;
+      if (status !== 'filled') return false;
+      const iframe = el.querySelector('iframe') as HTMLIFrameElement | null;
+      if (!iframe) return false;
+      const rect = iframe.getBoundingClientRect();
+      return rect.height >= 50 && rect.width >= 100;
     };
 
     // MutationObserver to watch Google AdSense filling
@@ -364,7 +349,7 @@ export default function ScrollPopupAd() {
                 </div>
               )}
 
-              {/* Permanent AdSense Element (Never unmounted so AdSense can fill) */}
+              {/* Permanent Fixed 300x250 AdSense Element (no conflicting auto/responsive attrs) */}
               <ins
                 ref={insRef}
                 className="adsbygoogle"
@@ -377,8 +362,6 @@ export default function ScrollPopupAd() {
                 }}
                 data-ad-client="ca-pub-2108299943580613"
                 data-ad-slot="6233897431"
-                data-ad-format="auto"
-                data-full-width-responsive="true"
               />
             </div>
           )}

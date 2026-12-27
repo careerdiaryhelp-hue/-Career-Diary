@@ -147,13 +147,13 @@ const HomeColumnInfeedAd: React.FC<HomeColumnInfeedAdProps> = ({
       verifyVisibleFill();
     }, 400);
 
-    // Collapse completely if AdSense does not deliver a real visible creative within 4.5s
+    // Collapse completely if AdSense does not deliver a real visible creative within 10s
     const watchdog = setTimeout(() => {
       if (!verifyVisibleFill()) {
         setIsDismissed(true);
         setIsFilled(false);
       }
-    }, 4500);
+    }, 10000);
 
     return () => {
       clearTimeout(initCheck);

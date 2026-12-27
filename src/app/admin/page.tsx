@@ -358,31 +358,35 @@ export default function AdminPage() {
       const itemSafeId = cleanJobId(item.id || item.slug || '');
       return item.id === id || item.id === safeId || (safeId && itemSafeId === safeId);
     };
+    const res = await deleteJobFromFirestore(safeId || id);
+    if (!res || res.success === false) {
+      const err = (res && res.error) || new Error('Failed to delete post from Firestore');
+      console.error('Firestore delete error:', err);
+      throw err;
+    }
+
     try {
       const storedDrafts = JSON.parse(localStorage.getItem('career_diary_admin_drafts') || '[]');
       const filteredDrafts = (Array.isArray(storedDrafts) ? storedDrafts : []).filter(d => !isDeletedTarget(d));
       localStorage.setItem('career_diary_admin_drafts', JSON.stringify(filteredDrafts));
     } catch (_) {}
     setJobs(prevJobs => prevJobs.filter(j => !isDeletedTarget(j)));
-    try {
-      await deleteJobFromFirestore(safeId || id);
-      if (Array.isArray(featuredCardsRef.current) && featuredCardsRef.current.length > 0) {
-        const nextSlots = featuredCardsRef.current.map((s, idx) => {
-          const sId = cleanJobId(s?.id || s?.slug || '');
-          if (sId && (sId === safeId || s?.id === id)) {
-            return { slotIndex: idx, id: '', title: '' };
-          }
-          return s;
-        });
-        const removedAny = nextSlots.some((s, idx) => s !== featuredCardsRef.current[idx]);
-        if (removedAny) {
-          await handleSaveFeaturedCards(nextSlots).catch(() => {});
+
+    if (Array.isArray(featuredCardsRef.current) && featuredCardsRef.current.length > 0) {
+      const nextSlots = featuredCardsRef.current.map((s, idx) => {
+        const sId = cleanJobId(s?.id || s?.slug || '');
+        if (sId && (sId === safeId || s?.id === id)) {
+          return { slotIndex: idx, id: '', title: '' };
         }
+        return s;
+      });
+      const removedAny = nextSlots.some((s, idx) => s !== featuredCardsRef.current[idx]);
+      if (removedAny) {
+        await handleSaveFeaturedCards(nextSlots).catch(() => {});
       }
-      clearLiveJobsBrowserCache();
-    } catch (err) {
-      console.error('Firestore delete error:', err);
     }
+    clearLiveJobsBrowserCache();
+    return { success: true };
   };
 
   const handleSaveCategories = (newCats) => {

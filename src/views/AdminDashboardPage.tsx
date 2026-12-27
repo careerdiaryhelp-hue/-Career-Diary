@@ -985,7 +985,7 @@ export default function AdminDashboardPage({
 
     try {
       unsubscribe = subscribeToCurrentAffairs((posts) => {
-        if (active && Array.isArray(posts) && posts.length > 0) {
+        if (active && Array.isArray(posts)) {
           setCurrentAffairsList(posts);
         }
       });
@@ -1047,7 +1047,7 @@ export default function AdminDashboardPage({
 
     try {
       unsubscribe = subscribeToPyq((posts) => {
-        if (active && Array.isArray(posts) && posts.length > 0) {
+        if (active && Array.isArray(posts)) {
           setPyqList(posts);
         }
       });
@@ -1108,7 +1108,7 @@ export default function AdminDashboardPage({
 
     try {
       unsubscribe = subscribeToTestSeries((posts) => {
-        if (active && Array.isArray(posts) && posts.length > 0) {
+        if (active && Array.isArray(posts)) {
           setTestSeriesList(posts);
         }
       });
@@ -1199,6 +1199,7 @@ export default function AdminDashboardPage({
     title: 'डिलीट करें?',
     itemName: '',
     warningText: '',
+    errorText: '',
     onConfirm: null,
     isDeleting: false
   });
@@ -1209,6 +1210,7 @@ export default function AdminDashboardPage({
       title: title || 'डिलीट करें?',
       itemName: itemName || '',
       warningText: warningText || 'यह क्रिया पूर्ववत नहीं की जा सकती। डेटाबेस से तुरंत हटा दिया जाएगा।',
+      errorText: '',
       onConfirm,
       isDeleting: false
     });
@@ -1217,21 +1219,57 @@ export default function AdminDashboardPage({
   const handleExecuteDeleteConfirm = async () => {
     if (!deleteConfirmModal.onConfirm) return;
     try {
-      setDeleteConfirmModal(prev => ({ ...prev, isDeleting: true }));
+      setDeleteConfirmModal(prev => ({ ...prev, isDeleting: true, errorText: '' }));
       await deleteConfirmModal.onConfirm();
       setDeleteConfirmModal({
         isOpen: false,
         title: 'डिलीट करें?',
         itemName: '',
         warningText: '',
+        errorText: '',
         onConfirm: null,
         isDeleting: false
       });
     } catch (err) {
       console.error('Delete action failed:', err);
-      alert('Delete failed: ' + (err.message || String(err)));
-      setDeleteConfirmModal(prev => ({ ...prev, isDeleting: false }));
+      const errMsg = err?.code
+        ? `${err.code}: ${err.message || String(err)}`
+        : (err?.message || String(err));
+      showToast('Delete failed: ' + errMsg, 'error');
+      setDeleteConfirmModal(prev => ({ ...prev, isDeleting: false, errorText: errMsg }));
     }
+  };
+
+  const matchesPrefixedDeleteTarget = (candidate, targetItem, prefix) => {
+    if (!candidate || !targetItem) return false;
+    const isPathLike = (v) => {
+      const s = String(v || '');
+      return s.includes('/') || s.includes('://');
+    };
+    const stripP = (v) => {
+      const s = String(v || '').trim();
+      return s.toLowerCase().startsWith(prefix.toLowerCase()) ? s.slice(prefix.length) : s;
+    };
+    const getIds = (obj) => [
+      obj.id,
+      obj.slug,
+      obj.permalink && !isPathLike(obj.permalink) ? obj.permalink : ''
+    ].filter(Boolean);
+    const targetRawSet = new Set(
+      getIds(targetItem).flatMap(v => [String(v).trim().toLowerCase(), stripP(v).toLowerCase()])
+    );
+    const targetSafeSet = new Set(
+      getIds(targetItem).map(v => cleanJobId(stripP(v))).filter(Boolean)
+    );
+    for (const v of getIds(candidate)) {
+      const raw = String(v).trim().toLowerCase();
+      const stripped = stripP(v).toLowerCase();
+      const safe = cleanJobId(stripped);
+      if (targetRawSet.has(raw) || targetRawSet.has(stripped) || (safe && targetSafeSet.has(safe))) {
+        return true;
+      }
+    }
+    return false;
   };
 
   const saveSelection = () => {
@@ -5894,25 +5932,15 @@ export default function AdminDashboardPage({
         setCaLoading(true);
         try {
           const res = await deleteCurrentAffairsFromFirestore(id, item);
-          if (res && res.success === false) {
-            throw res.error || new Error('Failed to delete from Firestore');
+          if (!res || res.success === false) {
+            throw (res && res.error) || new Error('Failed to delete from Firestore');
           }
 
-          const targetSafeId = cleanJobId(id);
-          const targetSlug = cleanJobId(item.slug || '');
-          setCurrentAffairsList(prev => prev.filter(p => {
-            const pSafeId = cleanJobId(p.id || '');
-            const pSafeSlug = cleanJobId(p.slug || '');
-            const pRawId = String(p.id || '').trim();
-            const pRawSlug = String(p.slug || '').trim();
+          setCurrentAffairsList(prev => prev.filter(p => !matchesPrefixedDeleteTarget(p, item, 'ca_')));
 
-            if (pSafeId === targetSafeId || pSafeSlug === targetSafeId || pSafeId === targetSlug || pSafeSlug === targetSlug) return false;
-            if (pRawId === id || pRawSlug === id) return false;
-            if (item.title && p.title === item.title) return false;
-            return true;
-          }));
-
-          setCaAlert({ type: 'success', message: `Quiz "${item.title || id}" deleted successfully from Firestore.` });
+          const successMsg = `Quiz "${item.title || id}" deleted successfully from Firestore.`;
+          setCaAlert({ type: 'success', message: successMsg });
+          showToast(successMsg, 'success');
         } catch (err) {
           setCaAlert({ type: 'error', message: 'Failed to delete: ' + (err.message || String(err)) });
           throw err;
@@ -7162,25 +7190,15 @@ export default function AdminDashboardPage({
         setPyqLoading(true);
         try {
           const res = await deletePyqFromFirestore(id, item);
-          if (res && res.success === false) {
-            throw res.error || new Error('Failed to delete from Firestore');
+          if (!res || res.success === false) {
+            throw (res && res.error) || new Error('Failed to delete from Firestore');
           }
 
-          const targetSafeId = cleanJobId(id);
-          const targetSlug = cleanJobId(item.slug || '');
-          setPyqList(prev => prev.filter(p => {
-            const pSafeId = cleanJobId(p.id || '');
-            const pSafeSlug = cleanJobId(p.slug || '');
-            const pRawId = String(p.id || '').trim();
-            const pRawSlug = String(p.slug || '').trim();
+          setPyqList(prev => prev.filter(p => !matchesPrefixedDeleteTarget(p, item, 'pyq_')));
 
-            if (pSafeId === targetSafeId || pSafeSlug === targetSafeId || pSafeId === targetSlug || pSafeSlug === targetSlug) return false;
-            if (pRawId === id || pRawSlug === id) return false;
-            if (item.title && p.title === item.title) return false;
-            return true;
-          }));
-
-          setPyqAlert({ type: 'success', message: `PYQ paper "${item.title || id}" deleted successfully from Firestore.` });
+          const successMsg = `PYQ paper "${item.title || id}" deleted successfully from Firestore.`;
+          setPyqAlert({ type: 'success', message: successMsg });
+          showToast(successMsg, 'success');
         } catch (err) {
           setPyqAlert({ type: 'error', message: 'Failed to delete: ' + (err.message || String(err)) });
           throw err;
@@ -8515,26 +8533,16 @@ export default function AdminDashboardPage({
         setTsLoading(true);
         try {
           const res = await deleteTestSeriesFromFirestore(id, item);
-          if (res && res.success === false) {
-            throw res.error || new Error('Failed to delete from Firestore');
+          if (!res || res.success === false) {
+            throw (res && res.error) || new Error('Failed to delete from Firestore');
           }
 
           // Filter out immediately from local list
-          const targetSafeId = cleanJobId(id);
-          const targetSlug = cleanJobId(item.slug || '');
-          setTestSeriesList(prev => prev.filter(p => {
-            const pSafeId = cleanJobId(p.id || '');
-            const pSafeSlug = cleanJobId(p.slug || '');
-            const pRawId = String(p.id || '').trim();
-            const pRawSlug = String(p.slug || '').trim();
+          setTestSeriesList(prev => prev.filter(p => !matchesPrefixedDeleteTarget(p, item, 'ts_')));
 
-            if (pSafeId === targetSafeId || pSafeSlug === targetSafeId || pSafeId === targetSlug || pSafeSlug === targetSlug) return false;
-            if (pRawId === id || pRawSlug === id) return false;
-            if (item.title && p.title === item.title) return false;
-            return true;
-          }));
-
-          setTsAlert({ type: 'success', message: `Test Series "${item.title || id}" deleted successfully from Firestore.` });
+          const successMsg = `Test Series "${item.title || id}" deleted successfully from Firestore.`;
+          setTsAlert({ type: 'success', message: successMsg });
+          showToast(successMsg, 'success');
         } catch (err) {
           setTsAlert({ type: 'error', message: 'Failed to delete: ' + (err.message || String(err)) });
           throw err;
@@ -14847,6 +14855,24 @@ export default function AdminDashboardPage({
               <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
               <span>{deleteConfirmModal.warningText || 'यह क्रिया पूर्ववत नहीं की जा सकती। डेटाबेस से तुरंत हटा दिया जाएगा।'}</span>
             </div>
+
+            {deleteConfirmModal.errorText && (
+              <div
+                style={{
+                  background: '#fef2f2',
+                  border: '1px solid #f87171',
+                  borderRadius: '8px',
+                  padding: '10px 14px',
+                  fontSize: '0.82rem',
+                  color: '#991b1b',
+                  marginBottom: '18px',
+                  textAlign: 'left',
+                  wordBreak: 'break-word'
+                }}
+              >
+                <strong>Delete Failed:</strong> {deleteConfirmModal.errorText}
+              </div>
+            )}
 
             {/* Action Buttons */}
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>

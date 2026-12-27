@@ -163,7 +163,7 @@ export default function DirectAdSense({
         if (loggedStatusRef.current !== 'unfilled') {
           loggedStatusRef.current = 'unfilled';
           console.warn(
-            `%c[DirectAdSense]%c Slot ${activeSlot} timeout reached (4.5s, no fill). Collapsing container.`,
+            `%c[DirectAdSense]%c Slot ${activeSlot} timeout reached (10s, no fill). Collapsing container.`,
             'color: #ea580c; font-weight: bold;',
             'color: inherit;'
           );
@@ -171,7 +171,7 @@ export default function DirectAdSense({
         setAdStatus('unfilled');
         onAdStatusChangeRef.current?.('unfilled');
       }
-    }, 4500);
+    }, 10000);
 
     return () => {
       cancelled = true;

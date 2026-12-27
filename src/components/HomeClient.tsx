@@ -240,10 +240,22 @@ export default function HomeClient({ initialJobs = [], initialNews = [], initial
     <div className="app-root">
       {/* Sidebar Ads for Desktop */}
       <div className="side-ad-container side-ad-left">
-        <SidebarAd slot="1202522135" style={{ position: 'sticky', top: '150px' }} />
+        <SidebarAd
+          slot="1202522135"
+          format="vertical"
+          responsive="false"
+          style={{ maxWidth: '160px', margin: 0 }}
+          insStyle={{ width: '160px', height: '600px', minHeight: '600px' }}
+        />
       </div>
       <div className="side-ad-container side-ad-right">
-        <SidebarAd slot="7208581106" style={{ position: 'sticky', top: '150px' }} />
+        <SidebarAd
+          slot="7208581106"
+          format="vertical"
+          responsive="false"
+          style={{ maxWidth: '160px', margin: 0 }}
+          insStyle={{ width: '160px', height: '600px', minHeight: '600px' }}
+        />
       </div>
 
       {/* 1. Main Header with Logo, Search & Language */}
