@@ -470,21 +470,8 @@ export default function PyqListingClient({ initialPosts = [] }: { initialPosts: 
               </a>
             </div>
 
-            {/* Sidebar Square Ad (Clean Display Banner) */}
-            <div
-              style={{
-                background: '#ffffff',
-                borderRadius: '14px',
-                border: '1px solid #cbd5e1',
-                padding: '16px 12px',
-                textAlign: 'center'
-              }}
-            >
-              <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#94a3b8', letterSpacing: '0.08em', marginBottom: '8px' }}>
-                ADVERTISEMENT
-              </div>
-              <SquareAd slot="6233897431" label={null} />
-            </div>
+            {/* Sidebar Square Ad (auto-collapses cleanly when unfilled) */}
+            <SquareAd slot="6233897431" label="ADVERTISEMENT" style={{ margin: '0 auto' }} />
 
             {/* Quick Navigation Box */}
             <div

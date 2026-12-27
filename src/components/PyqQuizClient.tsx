@@ -760,23 +760,8 @@ export default function PyqQuizClient({
                 </div>
               </div>
 
-              {/* Under-Question Ad (Clean Square Display Banner) */}
-              <div
-                style={{
-                  marginTop: '18px',
-                  background: '#ffffff',
-                  borderRadius: '14px',
-                  border: '1.5px solid #cbd5e1',
-                  padding: '16px',
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
-                  textAlign: 'center'
-                }}
-              >
-                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#94a3b8', letterSpacing: '0.08em', marginBottom: '8px' }}>
-                  ADVERTISEMENT
-                </div>
-                <SquareAd slot="7208581106" label={null} />
-              </div>
+              {/* Under-Question Ad (auto-collapses cleanly when unfilled) */}
+              <SquareAd slot="7208581106" label="ADVERTISEMENT" style={{ margin: '18px auto 0 auto' }} />
             </div>
 
             {/* Right: Timer & Question Palette */}
@@ -926,22 +911,8 @@ export default function PyqQuizClient({
                 </button>
               </div>
 
-              {/* Sidebar Square Ad (Clean Display Banner) */}
-              <div
-                style={{
-                  background: '#ffffff',
-                  borderRadius: '14px',
-                  border: '1.5px solid #cbd5e1',
-                  padding: '16px 12px',
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
-                  textAlign: 'center'
-                }}
-              >
-                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#94a3b8', letterSpacing: '0.08em', marginBottom: '8px' }}>
-                  ADVERTISEMENT
-                </div>
-                <SquareAd slot="6233897431" label={null} />
-              </div>
+              {/* Sidebar Square Ad (auto-collapses cleanly when unfilled) */}
+              <SquareAd slot="6233897431" label="ADVERTISEMENT" style={{ margin: '0 auto' }} />
             </aside>
           </div>
         )}
@@ -1191,26 +1162,13 @@ export default function PyqQuizClient({
                     )}
                   </div>
 
-                  {/* Clean Square Display Ad every 5 questions */}
+                  {/* Clean Square Display Ad every 5 questions (auto-collapses cleanly when unfilled) */}
                   {(idx + 1) % 5 === 0 && idx !== questions.length - 1 && (
-                    <div
-                      style={{
-                        background: '#ffffff',
-                        borderRadius: '12px',
-                        border: '1.5px solid #cbd5e1',
-                        padding: '14px',
-                        margin: '6px 0',
-                        textAlign: 'center'
-                      }}
-                    >
-                      <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#94a3b8', letterSpacing: '0.08em', marginBottom: '8px' }}>
-                        ADVERTISEMENT
-                      </div>
-                      <SquareAd
-                        slot={['1202522135', '7208581106', '6233897431'][Math.floor(idx / 5) % 3]}
-                        label={null}
-                      />
-                    </div>
+                    <SquareAd
+                      slot={['1202522135', '7208581106', '6233897431'][Math.floor(idx / 5) % 3]}
+                      label="ADVERTISEMENT"
+                      style={{ margin: '10px auto' }}
+                    />
                   )}
                 </React.Fragment>
               );

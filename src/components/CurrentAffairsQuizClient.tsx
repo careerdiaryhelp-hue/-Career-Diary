@@ -789,23 +789,8 @@ export default function CurrentAffairsQuizClient({
                 </div>
               </div>
 
-              {/* Under-Question Ad (Fills the blank space directly below the active question) */}
-              <div
-                style={{
-                  marginTop: '18px',
-                  background: '#ffffff',
-                  borderRadius: '14px',
-                  border: '1.5px solid #cbd5e1',
-                  padding: '16px',
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
-                  textAlign: 'center'
-                }}
-              >
-                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#94a3b8', letterSpacing: '0.08em', marginBottom: '8px' }}>
-                  ADVERTISEMENT
-                </div>
-                <SquareAd slot="7208581106" label={null} />
-              </div>
+              {/* Under-Question Ad (auto-collapses cleanly when unfilled) */}
+              <SquareAd slot="7208581106" label="ADVERTISEMENT" style={{ margin: '18px auto 0 auto' }} />
             </div>
 
             {/* Right: Timer & 50-Question Palette */}
@@ -952,22 +937,8 @@ export default function CurrentAffairsQuizClient({
                 </button>
               </div>
 
-              {/* Sidebar Square Ad (Replaces tall vertical ad with clean 300x250 square ad) */}
-              <div
-                style={{
-                  background: '#ffffff',
-                  borderRadius: '14px',
-                  border: '1.5px solid #cbd5e1',
-                  padding: '16px 12px',
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
-                  textAlign: 'center'
-                }}
-              >
-                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#94a3b8', letterSpacing: '0.08em', marginBottom: '8px' }}>
-                  ADVERTISEMENT
-                </div>
-                <SquareAd slot="6233897431" label={null} />
-              </div>
+              {/* Sidebar Square Ad (auto-collapses cleanly when unfilled) */}
+              <SquareAd slot="6233897431" label="ADVERTISEMENT" style={{ margin: '0 auto' }} />
             </aside>
           </div>
         )}
@@ -1528,7 +1499,7 @@ export default function CurrentAffairsQuizClient({
 
             {/* Sidebar */}
             <aside style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-              <SquareAd slot="6233897431" label="SPONSORED" />
+              <SquareAd slot="6233897431" label="ADVERTISEMENT" />
               {relatedPosts.length > 0 && (
                 <div style={{ background: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', padding: '18px 20px' }}>
                   <h3 style={{ margin: '0 0 14px 0', fontSize: '1rem', fontWeight: 700, color: '#0f172a' }}>

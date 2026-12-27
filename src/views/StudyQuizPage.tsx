@@ -2613,7 +2613,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
 
                 {/* Question Palette Sticky Ad (Dis2) */}
                 <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid #f1f5f9' }}>
-                  <Dis2Ad label="SPONSORED" style={{ minHeight: '120px' }} />
+                  <Dis2Ad label="ADVERTISEMENT" style={{ minHeight: '120px' }} />
                 </div>
               </div>
             </div>
@@ -2954,36 +2954,13 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     हम आपके स्कोर, नेगेटिव मार्किंग और रैंक का विश्लेषण कर रहे हैं...
                   </p>
 
-                  {/* Advertisement Box */}
-                  <div
-                    style={{
-                      backgroundColor: '#f8fafc',
-                      border: '1px solid #e2e8f0',
-                      borderRadius: '16px',
-                      padding: '16px 10px',
-                      marginBottom: '20px',
-                      textAlign: 'center'
-                    }}
-                  >
-                    <div
-                      style={{
-                        fontSize: '0.65rem',
-                        color: '#94a3b8',
-                        textTransform: 'uppercase',
-                        letterSpacing: '1px',
-                        marginBottom: '8px',
-                        fontWeight: 700
-                      }}
-                    >
-                      ADVERTISEMENT
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'center' }}>
-                      <Ds3Ad
-                        label={null}
-                        style={{ margin: '0 auto', maxWidth: '300px' }}
-                        insStyle={{ width: '300px', minHeight: '250px' }}
-                      />
-                    </div>
+                  {/* Advertisement Box (auto-collapses cleanly when unfilled) */}
+                  <div style={{ marginBottom: '20px', display: 'flex', justifyContent: 'center' }}>
+                    <Ds3Ad
+                      label="ADVERTISEMENT"
+                      style={{ margin: '0 auto', maxWidth: '300px' }}
+                      insStyle={{ width: '300px', minHeight: '250px' }}
+                    />
                   </div>
 
                   {/* Full Width View Scorecard Button */}

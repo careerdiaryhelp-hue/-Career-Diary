@@ -421,34 +421,14 @@ export default function JobDetailPage({ job, onBack, allJobs = [], onSelectJob }
     return out;
   }, [sanitizedContent]);
 
-  // Push AdSense requests for in-article ad units safely after mount & auto-collapse unfilled ads
+  // Lazy-push AdSense requests for in-content ad units near viewport & start per-ad 12s collapse timeout only after push
   React.useEffect(() => {
     if (typeof window === 'undefined' || !canServeAds()) return;
 
-    let retryCount = 0;
-    const tryPushInContentAds = () => {
-      try {
-        const ads = document.querySelectorAll('.sr-rich-html-content ins.adsbygoogle:not([data-adsbygoogle-status])');
-        let needsRetry = false;
-        ads.forEach((ad: any) => {
-          if (!ad.dataset?.adPushDone) {
-            const width = ad.offsetWidth || (ad.parentElement && ad.parentElement.offsetWidth) || 0;
-            if (width === 0 && retryCount < 4) {
-              needsRetry = true;
-              return;
-            }
-            ad.dataset.adPushDone = 'true';
-            (window.adsbygoogle = window.adsbygoogle || []).push({});
-          }
-        });
-        if (needsRetry && retryCount < 4) {
-          retryCount++;
-          setTimeout(tryPushInContentAds, 250);
-        }
-      } catch (_) {}
-    };
-
-    const timer = setTimeout(tryPushInContentAds, 250);
+    const timers: number[] = [];
+    const retryMap = new WeakMap<HTMLElement, number>();
+    let io: IntersectionObserver | null = null;
+    let disposed = false;
 
     // Helper to toggle label visibility on fill or collapse wrapper cleanly on unfilled/timeout
     const collapseWrapper = (adEl: HTMLElement | null) => {
@@ -481,6 +461,36 @@ export default function JobDetailPage({ job, onBack, allJobs = [], onSelectJob }
       return false;
     };
 
+    const pushSingleAd = (adEl: HTMLElement) => {
+      if (disposed || adEl.getAttribute('data-adsbygoogle-status') || adEl.dataset?.adPushDone) return;
+      const width = adEl.offsetWidth || (adEl.parentElement && adEl.parentElement.offsetWidth) || 0;
+      if (width === 0) {
+        const tries = retryMap.get(adEl) || 0;
+        if (tries < 4) {
+          retryMap.set(adEl, tries + 1);
+          timers.push(window.setTimeout(() => pushSingleAd(adEl), 250));
+        } else {
+          collapseWrapper(adEl);
+        }
+        return;
+      }
+
+      try {
+        adEl.dataset.adPushDone = 'true';
+        (window.adsbygoogle = window.adsbygoogle || []).push({});
+      } catch (_) {}
+
+      // Start 12s collapse timer ONLY after this unit has actually entered viewport and been requested
+      timers.push(
+        window.setTimeout(() => {
+          if (disposed) return;
+          if (!syncAdState(adEl)) {
+            collapseWrapper(adEl);
+          }
+        }, 12000)
+      );
+    };
+
     const observer = new MutationObserver(() => {
       document.querySelectorAll('.sr-rich-html-content ins.adsbygoogle').forEach((ad) => {
         syncAdState(ad as HTMLElement);
@@ -497,19 +507,31 @@ export default function JobDetailPage({ job, onBack, allJobs = [], onSelectJob }
       });
     }
 
-    // 12s safety timeout: collapse any ad that failed to fill (e.g., ad blocker / no bid)
-    const safetyTimer = setTimeout(() => {
-      document.querySelectorAll('.sr-rich-html-content ins.adsbygoogle').forEach((ad) => {
-        const adEl = ad as HTMLElement;
-        if (!syncAdState(adEl)) {
-          collapseWrapper(adEl);
-        }
-      });
-    }, 12000);
+    const ads = Array.from(
+      document.querySelectorAll('.sr-rich-html-content ins.adsbygoogle:not([data-adsbygoogle-status])')
+    ) as HTMLElement[];
+
+    if (typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (!entry.isIntersecting) return;
+            const adEl = entry.target as HTMLElement;
+            io?.unobserve(adEl);
+            pushSingleAd(adEl);
+          });
+        },
+        { rootMargin: '400px 0px' }
+      );
+      ads.forEach((adEl) => io?.observe(adEl));
+    } else {
+      timers.push(window.setTimeout(() => ads.forEach((adEl) => pushSingleAd(adEl)), 250));
+    }
 
     return () => {
-      clearTimeout(timer);
-      clearTimeout(safetyTimer);
+      disposed = true;
+      timers.forEach((t) => window.clearTimeout(t));
+      if (io) io.disconnect();
       observer.disconnect();
     };
   }, [contentWithAds]);

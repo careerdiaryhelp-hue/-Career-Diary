@@ -13,7 +13,8 @@ export default function AdSenseBanner({
   style = {},
   insStyle = {},
   minHeight = '250px',
-  label = 'ADVERTISEMENT'
+  label = 'ADVERTISEMENT',
+  eager = false
 }: {
   client?: string;
   slot?: string;
@@ -25,15 +26,51 @@ export default function AdSenseBanner({
   insStyle?: React.CSSProperties;
   minHeight?: string;
   label?: string | null;
+  eager?: boolean;
 }) {
   const pathname = usePathname();
   const isAdmin = pathname ? pathname.startsWith('/admin') : false;
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const adRef = useRef<HTMLModElement | null>(null);
+  const [isInView, setIsInView] = useState<boolean>(
+    () => eager || isLocalDev() || typeof IntersectionObserver === 'undefined'
+  );
   const [adStatus, setAdStatus] = useState<'loading' | 'filled' | 'unfilled'>('loading');
   const loggedStatusRef = useRef<string | null>(null);
 
+  // Lazy-activate below-the-fold slots only when near viewport (prevents initial burst & premature 12s kills)
   useEffect(() => {
-    if (isAdmin || !canServeAds()) return;
+    if (isAdmin || !canServeAds() || isLocalDev()) return;
+    if (eager || typeof IntersectionObserver === 'undefined') {
+      setIsInView(true);
+      return;
+    }
+
+    setIsInView(false);
+    setAdStatus('loading');
+    loggedStatusRef.current = null;
+
+    const container = containerRef.current;
+    if (!container) return;
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setIsInView(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '400px 0px' }
+    );
+    io.observe(container);
+
+    return () => {
+      io.disconnect();
+    };
+  }, [slot, layout, layoutKey, isAdmin, pathname, eager]);
+
+  useEffect(() => {
+    if (isAdmin || !canServeAds() || !isInView || isLocalDev()) return;
 
     let isMounted = true;
     let timer: NodeJS.Timeout | null = null;
@@ -172,7 +209,7 @@ export default function AdSenseBanner({
       if (pollInterval) clearInterval(pollInterval);
       observer.disconnect();
     };
-  }, [slot, layout, layoutKey, isAdmin, pathname]);
+  }, [slot, layout, layoutKey, isAdmin, pathname, isInView]);
 
   // Hide wrapper completely on admin routes or if unfilled
   if (pathname && pathname.startsWith('/admin')) {
@@ -187,18 +224,20 @@ export default function AdSenseBanner({
 
   return (
     <div
+      ref={containerRef}
       className="adsense-banner-wrapper"
       data-ad-status={adStatus}
       suppressHydrationWarning
       style={{
-        margin: '16px auto',
+        margin: isInView ? '16px auto' : '4px auto',
         textAlign: 'center',
         width: '100%',
         maxWidth: '100%',
         boxSizing: 'border-box',
         display: 'block',
-        minHeight: adStatus === 'filled' ? effectiveMinHeight : 'auto',
-        ...style
+        minHeight: isInView ? (adStatus === 'filled' ? effectiveMinHeight : 'auto') : '1px',
+        ...style,
+        ...(!isInView ? { margin: 0, minHeight: '1px' } : {})
       }}
     >
       {/* Label only appears when ad is confirmed filled, never over empty space */}
@@ -243,8 +282,9 @@ export default function AdSenseBanner({
             Slot: {slot} • Live ad serves on careerdiary.in
           </div>
         </div>
-      ) : (
+      ) : isInView ? (
         <ins
+          key={`${pathname || ''}-${slot}-${format}`}
           ref={adRef}
           className="adsbygoogle"
           style={{
@@ -262,7 +302,7 @@ export default function AdSenseBanner({
           {...(!layout && responsive !== 'false' ? { 'data-full-width-responsive': responsive } : {})}
           suppressHydrationWarning
         />
-      )}
+      ) : null}
     </div>
   );
 }
