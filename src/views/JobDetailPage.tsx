@@ -1,5 +1,5 @@
 'use client';
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ArrowLeft, Send, MessageCircle, Share2, Copy, Check } from 'lucide-react';
 import AdSenseBanner, { DisplayAd, Dis2Ad, Ds3Ad, InPostAd, InArticleAd1100, MultiplexAd, MultiplexAd1963 } from '../components/AdSenseBanner';
 import AutoFAQSection from '../components/AutoFAQSection';
@@ -16,6 +16,14 @@ import { canServeAds } from '../utils/adShield';
 
 export default function JobDetailPage({ job, onBack, allJobs = [], onSelectJob }) {
   const [copied, setCopied] = useState(false);
+  const [origin, setOrigin] = useState('https://careerdiary.in');
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.location.origin) {
+      setOrigin(window.location.origin);
+    }
+  }, []);
+
   if (!job) return null;
 
   const rawLinks = job.importantLinks || job.important_links;
@@ -190,9 +198,7 @@ export default function JobDetailPage({ job, onBack, allJobs = [], onSelectJob }
 
   // Social Sharing URLs & Handler
   const postRelativeUrl = getJobUrl(job);
-  const postUrl = typeof window !== 'undefined' && window.location.origin
-    ? `${window.location.origin}${postRelativeUrl}`
-    : `https://careerdiary.in${postRelativeUrl}`;
+  const postUrl = `${origin}${postRelativeUrl}`;
   const shareText = `*${job.title || 'Career Diary'}*\nCheck eligibility, important dates & apply online here:\n`;
   const whatsappShareUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(shareText + postUrl)}`;
   const telegramShareUrl = `https://t.me/share/url?url=${encodeURIComponent(postUrl)}&text=${encodeURIComponent(job.title || 'Career Diary')}`;

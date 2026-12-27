@@ -132,11 +132,18 @@ export const getDayDiff = (targetDate, refDate = new Date()) => {
 export default function LastDateJobsPage({ jobs = [], onSelectJob, onBack }: any = {}) {
   const [filterType, setFilterType] = useState('all'); // 'all', 'today', 'week'
   const [searchQuery, setSearchQuery] = useState('');
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
 
-  // Dynamic current date reference
-  const now = new Date();
-  const todayFormatted = now.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }).replace(/\//g, '-');
-  const todayDayName = now.toLocaleDateString('en-US', { weekday: 'long' });
+  // Dynamic current date reference (computed client-side after mount to prevent hydration mismatch)
+  const { todayFormatted, todayDayName } = useMemo(() => {
+    if (!mounted) return { todayFormatted: '', todayDayName: '' };
+    const now = new Date();
+    return {
+      todayFormatted: now.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }).replace(/\//g, '-'),
+      todayDayName: now.toLocaleDateString('en-US', { weekday: 'long' })
+    };
+  }, [mounted]);
 
   // Helper to extract last date string from a job
   const extractLastDate = (job) => {
@@ -182,9 +189,6 @@ export default function LastDateJobsPage({ jobs = [], onSelectJob, onBack }: any
     }
     return null;
   };
-
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
 
   // Build list of active jobs with dynamically calculated last date info
   // STRICT RULE: All expired / closed jobs and non-job categories are filtered out
@@ -315,7 +319,7 @@ export default function LastDateJobsPage({ jobs = [], onSelectJob, onBack }: any
           </h1>
           <div style={{ marginTop: '8px', fontSize: '0.95rem', opacity: 0.95, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
             <Calendar className="w-4 h-4" />
-            <span>Today's Date: <strong>{todayFormatted} ({todayDayName})</strong></span>
+            <span>Today&apos;s Date: <strong>{todayFormatted ? `${todayFormatted} (${todayDayName})` : '—'}</strong></span>
           </div>
         </div>
 

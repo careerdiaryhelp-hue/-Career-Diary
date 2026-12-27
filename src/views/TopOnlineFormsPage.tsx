@@ -1,10 +1,19 @@
 'use client';
-import React, { useMemo } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 
 import { getJobUrl } from '../data/categoryHelpers.js';
 import { DisplayAd, Dis2Ad } from '../components/AdSenseBanner';
 
 export default function TopOnlineFormsPage({ jobs = [] }) {
+  const [updateDateText, setUpdateDateText] = useState('');
+
+  useEffect(() => {
+    const now = new Date();
+    const dateStr = now.toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' });
+    const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    setUpdateDateText(`${dateStr} | ${timeStr}`);
+  }, []);
+
   // Filter jobs marked as isTopForm, or accept already-filtered top forms
   const topForms = useMemo(() => {
     if (!jobs || jobs.length === 0) return [];
@@ -57,7 +66,7 @@ export default function TopOnlineFormsPage({ jobs = [] }) {
           </div>
           <div style={{ display: 'flex', marginBottom: '10px' }}>
             <strong style={{ color: '#a80000', width: '150px', flexShrink: 0 }}>Post Update Date:</strong>
-            <strong style={{ color: '#000' }}>{new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' })} | {new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}</strong>
+            <strong style={{ color: '#000' }}>{updateDateText || 'Updated Today'}</strong>
           </div>
           <div style={{ display: 'flex' }}>
             <strong style={{ color: '#a80000', width: '150px', flexShrink: 0 }}>Short Information:</strong>
