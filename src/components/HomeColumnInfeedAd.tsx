@@ -21,9 +21,7 @@ const HomeColumnInfeedAd: React.FC<HomeColumnInfeedAdProps> = ({
   const activeSlot = adSlot || fallbackAdSlot || "1202522135";
   const liRef = useRef<HTMLLIElement>(null);
   const [widthBucket, setWidthBucket] = useState<WidthBucket>("pending");
-  const [inView, setInView] = useState<boolean>(
-    () => priority || typeof IntersectionObserver === "undefined"
-  );
+  const [inView, setInView] = useState<boolean>(() => Boolean(priority));
   const [isFilled, setIsFilled] = useState<boolean>(false);
   const [isDismissed, setIsDismissed] = useState<boolean>(false);
 

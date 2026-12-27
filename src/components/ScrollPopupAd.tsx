@@ -11,7 +11,11 @@ export default function ScrollPopupAd() {
   const [adLoaded, setAdLoaded] = useState(false);
   const insRef = useRef<HTMLModElement | null>(null);
   const hasTriggeredRef = useRef(false);
-  const isLocal = isLocalDev();
+  const [isLocal, setIsLocal] = useState(false);
+
+  useEffect(() => {
+    setIsLocal(isLocalDev());
+  }, []);
 
   // Trigger popup when user scrolls (or 4.5s fallback)
   useEffect(() => {

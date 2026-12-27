@@ -32,15 +32,20 @@ export default function AdSenseBanner({
   const isAdmin = pathname ? pathname.startsWith('/admin') : false;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const adRef = useRef<HTMLModElement | null>(null);
-  const [isInView, setIsInView] = useState<boolean>(
-    () => eager || isLocalDev() || typeof IntersectionObserver === 'undefined'
-  );
+  // Deterministic initial state for SSR and client hydration (prevents React error #418)
+  const [isInView, setIsInView] = useState<boolean>(() => Boolean(eager));
+  const [isLocal, setIsLocal] = useState<boolean>(false);
   const [adStatus, setAdStatus] = useState<'loading' | 'filled' | 'unfilled'>('loading');
   const loggedStatusRef = useRef<string | null>(null);
 
   // Lazy-activate below-the-fold slots only when near viewport (prevents initial burst & premature 12s kills)
   useEffect(() => {
-    if (isAdmin || !canServeAds() || isLocalDev()) return;
+    if (isLocalDev()) {
+      setIsLocal(true);
+      setIsInView(true);
+      return;
+    }
+    if (isAdmin || !canServeAds()) return;
     if (eager || typeof IntersectionObserver === 'undefined') {
       setIsInView(true);
       return;
@@ -70,7 +75,7 @@ export default function AdSenseBanner({
   }, [slot, layout, layoutKey, isAdmin, pathname, eager]);
 
   useEffect(() => {
-    if (isAdmin || !canServeAds() || !isInView || isLocalDev()) return;
+    if (isAdmin || !canServeAds() || !isInView || isLocal) return;
 
     let isMounted = true;
     let timer: NodeJS.Timeout | null = null;
@@ -209,7 +214,7 @@ export default function AdSenseBanner({
       if (pollInterval) clearInterval(pollInterval);
       observer.disconnect();
     };
-  }, [slot, layout, layoutKey, isAdmin, pathname, isInView]);
+  }, [slot, layout, layoutKey, isAdmin, pathname, isInView, isLocal]);
 
   // Hide wrapper completely on admin routes or if unfilled
   if (pathname && pathname.startsWith('/admin')) {
@@ -256,7 +261,7 @@ export default function AdSenseBanner({
           {label}
         </div>
       )}
-      {isLocalDev() ? (
+      {isLocal ? (
         <div
           style={{
             minHeight: effectiveMinHeight,
