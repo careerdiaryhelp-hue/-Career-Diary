@@ -56,7 +56,10 @@ import {
   clearLiveJobsBrowserCache,
   fetchExamFiltersOnce,
   saveExamFiltersToFirestore,
-  subscribeToExamFilters
+  subscribeToExamFilters,
+  fetchExamCategoriesOnce,
+  saveExamCategoriesToFirestore,
+  subscribeToExamCategories
 } from '../firebase';
 import {
   DEFAULT_EXAM_FILTERS,
@@ -86,6 +89,31 @@ const cleanSlug = (str) => {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
   return cleaned.length > 220 ? cleaned.slice(0, 220).replace(/-+$/g, '') : cleaned;
+};
+
+const DEFAULT_TS_EXAM_CATEGORIES = [
+  'BIHAR GOVT EXAMS',
+  'SSC EXAMS',
+  'RAILWAY EXAMS',
+  'TEACHING EXAMS',
+  'DEFENCE EXAMS',
+  'BANKING EXAMS',
+  'ALL INDIA EXAMS',
+];
+
+const formatTsCategoryLabel = (val) => {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  const map = {
+    'BIHAR GOVT EXAMS': 'Bihar Govt Exams',
+    'SSC EXAMS': 'SSC Exams',
+    'RAILWAY EXAMS': 'Railway Exams',
+    'TEACHING EXAMS': 'Teaching Exams',
+    'DEFENCE EXAMS': 'Defence Exams',
+    'BANKING EXAMS': 'Banking Exams',
+    'ALL INDIA EXAMS': 'All India Exams',
+  };
+  return map[s.toUpperCase()] || s;
 };
 
 const CATEGORIES = [
@@ -1666,6 +1694,121 @@ export default function AdminDashboardPage({
       showToast('Reset error: ' + (err?.message || String(err)), 'error');
     } finally {
       setExamFiltersSaving(false);
+    }
+  };
+
+  // ── Custom Test Series Exam Categories (Firestore + localStorage synced) ──
+  const [customTsCategories, setCustomTsCategories] = useState<string[]>([]);
+  const [showAddTsCategory, setShowAddTsCategory] = useState(false);
+  const [newTsCategoryInput, setNewTsCategoryInput] = useState('');
+  const [tsCategorySaving, setTsCategorySaving] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let unsubscribe = null;
+    try {
+      const cached = localStorage.getItem('careerdiary_ts_exam_categories');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) setCustomTsCategories(parsed);
+      }
+    } catch (_) {}
+
+    fetchExamCategoriesOnce(true).then(items => {
+      if (active && Array.isArray(items)) {
+        setCustomTsCategories(items);
+        try { localStorage.setItem('careerdiary_ts_exam_categories', JSON.stringify(items)); } catch (_) {}
+      }
+    }).catch(() => {});
+
+    try {
+      unsubscribe = subscribeToExamCategories((items) => {
+        if (active && Array.isArray(items)) {
+          setCustomTsCategories(items);
+          try { localStorage.setItem('careerdiary_ts_exam_categories', JSON.stringify(items)); } catch (_) {}
+        }
+      });
+    } catch (_) {}
+
+    return () => {
+      active = false;
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, []);
+
+  const allTsCategoryOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const push = (raw: any) => {
+      const clean = String(raw || '').trim().replace(/\s+/g, ' ');
+      if (!clean || clean === '__ADD_CUSTOM__') return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(clean);
+    };
+    DEFAULT_TS_EXAM_CATEGORIES.forEach(push);
+    customTsCategories.forEach(push);
+    (testSeriesList || []).forEach(item => push(item?.category));
+    push(tsForm.category);
+    return out;
+  }, [customTsCategories, testSeriesList, tsForm.category]);
+
+  const handleAddTsCategory = async () => {
+    const clean = String(newTsCategoryInput || '').trim().replace(/\s+/g, ' ');
+    if (!clean) {
+      showToast('कृपया category का नाम लिखें (जैसे Constable, SI, NTPC)।', 'info');
+      return;
+    }
+    const existing = allTsCategoryOptions.find(c => c.toLowerCase() === clean.toLowerCase());
+    if (existing) {
+      setTsForm(prev => ({ ...prev, category: existing }));
+      setNewTsCategoryInput('');
+      setShowAddTsCategory(false);
+      showToast(`"${formatTsCategoryLabel(existing)}" पहले से मौजूद है — select कर दिया गया!`, 'info');
+      return;
+    }
+    const nextList = [...customTsCategories, clean];
+    setCustomTsCategories(nextList);
+    setTsForm(prev => ({ ...prev, category: clean }));
+    try { localStorage.setItem('careerdiary_ts_exam_categories', JSON.stringify(nextList)); } catch (_) {}
+    setNewTsCategoryInput('');
+    setTsCategorySaving(true);
+    try {
+      const res = await saveExamCategoriesToFirestore(nextList);
+      if (res && res.success) {
+        setCustomTsCategories(res.items);
+        try { localStorage.setItem('careerdiary_ts_exam_categories', JSON.stringify(res.items)); } catch (_) {}
+        showToast(`✅ "${clean}" category जुड़ गई और select हो गई!`, 'success');
+      } else {
+        showToast(`"${clean}" locally save हो गई (network slow — बाद में sync करें)।`, 'info');
+      }
+    } catch {
+      showToast(`"${clean}" locally save हो गई (network slow)।`, 'info');
+    } finally {
+      setTsCategorySaving(false);
+    }
+  };
+
+  const handleRemoveTsCategory = async (targetName: string) => {
+    const nextList = customTsCategories.filter(c => c.toLowerCase() !== String(targetName).toLowerCase());
+    setCustomTsCategories(nextList);
+    try { localStorage.setItem('careerdiary_ts_exam_categories', JSON.stringify(nextList)); } catch (_) {}
+    if (String(tsForm.category || '').toLowerCase() === String(targetName).toLowerCase()) {
+      setTsForm(prev => ({ ...prev, category: 'BIHAR GOVT EXAMS' }));
+    }
+    setTsCategorySaving(true);
+    try {
+      const res = await saveExamCategoriesToFirestore(nextList);
+      if (res && res.success) {
+        setCustomTsCategories(res.items);
+        try { localStorage.setItem('careerdiary_ts_exam_categories', JSON.stringify(res.items)); } catch (_) {}
+      }
+      showToast(`"${targetName}" category हटा दी गई।`, 'info');
+    } catch {
+      showToast('Category हटाने में network error आया।', 'error');
+    } finally {
+      setTsCategorySaving(false);
     }
   };
 
@@ -9732,12 +9875,38 @@ export default function AdminDashboardPage({
                 </div>
 
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '6px', textTransform: 'uppercase' }}>
-                    EXAM CATEGORY
-                  </label>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '6px' }}>
+                    <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase', margin: 0 }}>
+                      EXAM CATEGORY
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddTsCategory(prev => !prev)}
+                      style={{
+                        background: showAddTsCategory ? '#f1f5f9' : '#eff6ff',
+                        border: `1px solid ${showAddTsCategory ? '#cbd5e1' : '#bfdbfe'}`,
+                        color: showAddTsCategory ? '#475569' : '#1d4ed8',
+                        borderRadius: '6px',
+                        padding: '2px 8px',
+                        fontSize: '0.72rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      {showAddTsCategory ? 'Close' : '+ Custom'}
+                    </button>
+                  </div>
                   <select
-                    value={tsForm.category}
-                    onChange={(e) => setTsForm(prev => ({ ...prev, category: e.target.value }))}
+                    value={tsForm.category || 'BIHAR GOVT EXAMS'}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '__ADD_CUSTOM__') {
+                        setShowAddTsCategory(true);
+                        return;
+                      }
+                      setTsForm(prev => ({ ...prev, category: val }));
+                    }}
                     style={{
                       width: '100%',
                       padding: '10px 12px',
@@ -9748,14 +9917,94 @@ export default function AdminDashboardPage({
                       background: '#ffffff'
                     }}
                   >
-                    <option value="BIHAR GOVT EXAMS">Bihar Govt Exams</option>
-                    <option value="SSC EXAMS">SSC Exams</option>
-                    <option value="RAILWAY EXAMS">Railway Exams</option>
-                    <option value="TEACHING EXAMS">Teaching Exams</option>
-                    <option value="DEFENCE EXAMS">Defence Exams</option>
-                    <option value="BANKING EXAMS">Banking Exams</option>
-                    <option value="ALL INDIA EXAMS">All India Exams</option>
+                    {allTsCategoryOptions.map((cat) => (
+                      <option key={cat} value={cat}>{formatTsCategoryLabel(cat)}</option>
+                    ))}
+                    <option value="__ADD_CUSTOM__">➕ Add Custom Category...</option>
                   </select>
+                  {showAddTsCategory && (
+                    <div style={{ marginTop: '8px', padding: '10px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px' }}>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <input
+                          type="text"
+                          value={newTsCategoryInput}
+                          onChange={(e) => setNewTsCategoryInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddTsCategory();
+                            }
+                          }}
+                          placeholder="e.g. Constable, SI, NTPC"
+                          autoFocus
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            padding: '7px 10px',
+                            borderRadius: '6px',
+                            border: '1px solid #cbd5e1',
+                            fontSize: '0.84rem',
+                            background: '#ffffff'
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={tsCategorySaving}
+                          onClick={handleAddTsCategory}
+                          style={{
+                            padding: '7px 12px',
+                            borderRadius: '6px',
+                            border: 'none',
+                            background: '#2563eb',
+                            color: '#ffffff',
+                            fontSize: '0.8rem',
+                            fontWeight: 700,
+                            cursor: tsCategorySaving ? 'not-allowed' : 'pointer',
+                            whiteSpace: 'nowrap'
+                          }}
+                        >
+                          {tsCategorySaving ? '...' : 'Add'}
+                        </button>
+                      </div>
+                      {customTsCategories.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                          {customTsCategories.map((cat) => (
+                            <span
+                              key={cat}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                background: '#ffffff',
+                                border: '1px solid #cbd5e1',
+                                borderRadius: '999px',
+                                padding: '2px 8px',
+                                fontSize: '0.73rem',
+                                fontWeight: 600,
+                                color: '#334155'
+                              }}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setTsForm(prev => ({ ...prev, category: cat }))}
+                                style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'inherit', fontWeight: 600, fontSize: 'inherit' }}
+                              >
+                                {cat}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Remove ${cat}`}
+                                onClick={() => handleRemoveTsCategory(cat)}
+                                style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: '#dc2626', fontWeight: 800, lineHeight: 1 }}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -10641,6 +10890,12 @@ export default function AdminDashboardPage({
                     fetchExamFiltersOnce(true).then(d => {
                       const clean = parseExamFilterList(d);
                       if (clean.length > 0) setExamFilters(clean);
+                    }).catch(() => {}),
+                    fetchExamCategoriesOnce(true).then(d => {
+                      if (Array.isArray(d)) {
+                        setCustomTsCategories(d);
+                        try { localStorage.setItem('careerdiary_ts_exam_categories', JSON.stringify(d)); } catch (_) {}
+                      }
                     }).catch(() => {}),
                   ]);
                   showToast('✅ Admin synchronized!', 'success');

@@ -2593,6 +2593,7 @@ export async function fetchPyqBySlug(slug) {
 // ─── Test Series & Mock Tests Service ────────────────────────
 let testSeriesCache = { data: null, timestamp: 0 };
 let examFiltersCache = { data: null, timestamp: 0 };
+let examCategoriesCache = { data: null, timestamp: 0 };
 
 export async function publishTestSeriesToFirestore(testSeriesPost) {
   const rawId = testSeriesPost.id || testSeriesPost.slug || testSeriesPost.title || '';
@@ -2999,6 +3000,122 @@ export function subscribeToExamFilters(onUpdate, onError) {
       });
     } catch (e) {
       console.warn('Could not subscribe to exam filters:', e);
+      if (onError) onError(e);
+    }
+  });
+
+  return () => {
+    active = false;
+    if (typeof unsubscribe === 'function') unsubscribe();
+  };
+}
+
+function normalizeCustomCategories(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const entry of raw) {
+    const label = String(entry ?? '').trim().replace(/\s+/g, ' ');
+    if (!label || label === '__ADD_CUSTOM__') continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(label);
+  }
+  return out;
+}
+
+export async function fetchExamCategoriesOnce(forceFresh = false) {
+  const now = Date.now();
+  if (!forceFresh && Array.isArray(examCategoriesCache.data) && now - examCategoriesCache.timestamp < 300000) {
+    return examCategoriesCache.data;
+  }
+  if (now < memoryCache.quotaExceededUntil && Array.isArray(examCategoriesCache.data)) {
+    return examCategoriesCache.data;
+  }
+
+  const runFetch = async () => {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      const res = await fetch(
+        `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_examCategories`,
+        {
+          ...(forceFresh ? { cache: 'no-store' } : { cf: { cacheTtl: 300, cacheEverything: true } }),
+          signal: controller.signal
+        }
+      );
+      clearTimeout(timeoutId);
+
+      if (res.status === 429 || res.status === 403) {
+        memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
+        if (Array.isArray(examCategoriesCache.data)) return examCategoriesCache.data;
+      } else if (res.ok) {
+        const data = await res.json();
+        const parsed = parseFirestoreDoc(data);
+        const items = normalizeCustomCategories(parsed?.items);
+        examCategoriesCache = { data: items, timestamp: Date.now() };
+        return items;
+      } else if (res.status === 404) {
+        examCategoriesCache = { data: [], timestamp: Date.now() };
+        return [];
+      }
+    } catch (e) {
+      console.warn('Could not fetch settings_examCategories REST:', e);
+    }
+    return Array.isArray(examCategoriesCache.data) ? examCategoriesCache.data : [];
+  };
+
+  if (forceFresh) return runFetch();
+  return withInFlightDedup('exam_categories_v1', runFetch);
+}
+
+export async function saveExamCategoriesToFirestore(items) {
+  const cleanItems = normalizeCustomCategories(items);
+  const nowIso = new Date().toISOString();
+  try {
+    const db = await getClientDb();
+    if (!db) throw new Error('Firestore is only available in browser');
+    const { doc, setDoc } = await import('firebase/firestore');
+
+    const ref = doc(db, 'jobs', 'settings_examCategories');
+    await withFirestoreRetry(() => setDoc(ref, sanitizeFirestoreData({
+      id: 'settings_examCategories',
+      items: cleanItems,
+      updatedAt: nowIso,
+      isSystemDoc: true
+    }), { merge: false }), 2, 600);
+
+    examCategoriesCache = { data: cleanItems, timestamp: Date.now() };
+    return { success: true, items: cleanItems };
+  } catch (error) {
+    console.error('Error saving exam categories:', error);
+    return { success: false, error };
+  }
+}
+
+export function subscribeToExamCategories(onUpdate, onError) {
+  if (typeof window === 'undefined') return () => {};
+  let unsubscribe = null;
+  let active = true;
+
+  getClientDb().then(async (db) => {
+    if (!db || !active) return;
+    try {
+      const { doc, onSnapshot } = await import('firebase/firestore');
+      const ref = doc(db, 'jobs', 'settings_examCategories');
+      unsubscribe = onSnapshot(ref, (snapshot) => {
+        if (snapshot.exists()) {
+          const items = normalizeCustomCategories(snapshot.data()?.items);
+          examCategoriesCache = { data: items, timestamp: Date.now() };
+          onUpdate(items);
+        }
+      }, (err) => {
+        console.warn('Exam categories subscription error:', err);
+        if (onError) onError(err);
+      });
+    } catch (e) {
+      console.warn('Could not subscribe to exam categories:', e);
       if (onError) onError(e);
     }
   });
