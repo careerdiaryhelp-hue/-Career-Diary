@@ -1,11 +1,15 @@
 'use client';
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Calculator, RotateCw } from 'lucide-react';
 
 export default function AgeCalcModal({ isOpen, onClose }) {
   const [dob, setDob] = useState('');
-  const [cutoffDate, setCutoffDate] = useState(new Date().toISOString().split('T')[0]);
+  const [cutoffDate, setCutoffDate] = useState('');
   const [result, setResult] = useState(null);
+
+  useEffect(() => {
+    setCutoffDate(new Date().toISOString().split('T')[0]);
+  }, []);
 
   if (!isOpen) return null;
 

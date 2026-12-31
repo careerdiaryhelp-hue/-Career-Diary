@@ -3,14 +3,19 @@ import React, { useEffect, useState } from 'react';
 import { Languages } from 'lucide-react';
 
 export default function GoogleTranslate() {
-  const [currentLang, setCurrentLang] = useState(() => {
+  // Always start with 'en' so SSR HTML matches initial client render (avoids React #418 hydration mismatch)
+  const [currentLang, setCurrentLang] = useState('en');
+
+  // Sync saved googtrans cookie once after hydration so SSR HTML matches initial client render
+  useEffect(() => {
     try {
       const match = document.cookie.match(/googtrans=\/en\/([a-z]+)/i);
-      return match ? match[1].toLowerCase() : 'en';
-    } catch (e) {
-      return 'en';
-    }
-  });
+      const saved = match ? match[1].toLowerCase() : 'en';
+      if (saved !== 'en') {
+        setCurrentLang(saved);
+      }
+    } catch (_) {}
+  }, []);
 
   useEffect(() => {
     // 1. Define global Google Translate initialization callback
