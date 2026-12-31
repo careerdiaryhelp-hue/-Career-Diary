@@ -123,6 +123,7 @@ function killChip(el: HTMLElement) {
  */
 function sweepExistingChips() {
   const candidateSelectors = [
+    '.google-anno-sc',
     '.google-auto-placed[data-ad-format="related_search"]',
     '.google-auto-placed[data-ad-format="relatedsearch"]',
     '.google-auto-placed[data-ad-intent]',
@@ -168,7 +169,7 @@ export default function WebAdScripts() {
 
           // Descendant match on stray auto-placed chips
           el.querySelectorAll?.(
-            '.google-auto-placed[data-ad-format="related_search"], .google-auto-placed[data-ad-intent], .google-auto-placed .rscontainer'
+            '.google-anno-sc, .google-auto-placed[data-ad-format="related_search"], .google-auto-placed[data-ad-format="relatedsearch"], .google-auto-placed[data-ad-intent], .google-auto-placed .rscontainer, .google-auto-placed .related-search-container'
           ).forEach((child) => {
             if (!child.closest('.adsense-banner-wrapper') && isDiscoverMoreChip(child)) {
               killChip(child as HTMLElement);

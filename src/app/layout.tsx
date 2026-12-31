@@ -66,7 +66,7 @@ export default function RootLayout({ children }) {
           `}
         </Script>
       </head>
-      <body suppressHydrationWarning>
+      <body className="google-anno-skip" suppressHydrationWarning>
         <AdSenseScript />
         <WebAdScripts />
         {children}
