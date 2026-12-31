@@ -2361,6 +2361,7 @@ export async function fetchPyqBySlug(slug) {
 
 // ─── Test Series & Mock Tests Service ────────────────────────
 let testSeriesCache = { data: null, timestamp: 0 };
+let examFiltersCache = { data: null, timestamp: 0 };
 
 export async function publishTestSeriesToFirestore(testSeriesPost) {
   const rawId = testSeriesPost.id || testSeriesPost.slug || testSeriesPost.title || '';
@@ -2658,6 +2659,123 @@ export async function fetchTestSeriesBySlug(slug) {
   } catch (_) {}
 
   return null;
+}
+
+export async function fetchExamFiltersOnce(forceFresh = false) {
+  const { DEFAULT_EXAM_FILTERS, parseExamFilterList } = await import('./utils/examFilters');
+  const now = Date.now();
+  if (!forceFresh && examFiltersCache.data && now - examFiltersCache.timestamp < 300000) {
+    return examFiltersCache.data;
+  }
+  if (now < memoryCache.quotaExceededUntil && examFiltersCache.data) {
+    return examFiltersCache.data;
+  }
+
+  const runFetch = async () => {
+    try {
+      if (!forceFresh) {
+        const edgeHit = await readEdgeCacheJson('exam_filters_v1');
+        const edgeItems = parseExamFilterList(edgeHit?.items);
+        if (edgeItems.length > 0) {
+          examFiltersCache = { data: edgeItems, timestamp: Date.now() };
+          return edgeItems;
+        }
+      }
+
+      const res = await fetch(
+        `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_examFilters`,
+        forceFresh ? { cache: 'no-store' } : { cf: { cacheTtl: 300, cacheEverything: true } }
+      );
+
+      if (res.status === 429 || res.status === 403) {
+        memoryCache.quotaExceededUntil = Date.now() + (5 * 60 * 1000);
+        if (examFiltersCache.data) return examFiltersCache.data;
+      } else if (res.ok) {
+        const data = await res.json();
+        const parsed = parseFirestoreDoc(data);
+        const items = parseExamFilterList(parsed?.items);
+        if (items.length > 0) {
+          examFiltersCache = { data: items, timestamp: Date.now() };
+          await writeEdgeCacheJson('exam_filters_v1', { items }, 300);
+          return items;
+        }
+      }
+    } catch (e) {
+      console.warn('Could not fetch settings_examFilters REST:', e);
+    }
+
+    return examFiltersCache.data || [...DEFAULT_EXAM_FILTERS];
+  };
+
+  if (forceFresh) return runFetch();
+  return withInFlightDedup('exam_filters_v1', runFetch);
+}
+
+export async function saveExamFiltersToFirestore(items) {
+  const { parseExamFilterList, saveCachedExamFilters } = await import('./utils/examFilters');
+  const cleanItems = parseExamFilterList(items);
+  if (cleanItems.length === 0) {
+    return { success: false, error: new Error('At least one exam filter is required.') };
+  }
+
+  const nowIso = new Date().toISOString();
+  try {
+    const db = await getClientDb();
+    if (!db) throw new Error('Firestore is only available in browser');
+    const { doc, setDoc } = await import('firebase/firestore');
+
+    const ref = doc(db, 'jobs', 'settings_examFilters');
+    await setDoc(ref, sanitizeFirestoreData({
+      id: 'settings_examFilters',
+      items: cleanItems,
+      updatedAt: nowIso,
+      isSystemDoc: true
+    }), { merge: false });
+
+    examFiltersCache = { data: cleanItems, timestamp: Date.now() };
+    saveCachedExamFilters(cleanItems);
+    await writeEdgeCacheJson('exam_filters_v1', { items: cleanItems }, 300);
+    return { success: true, items: cleanItems };
+  } catch (error) {
+    console.error('Error saving exam filters:', error);
+    return { success: false, error };
+  }
+}
+
+export function subscribeToExamFilters(onUpdate, onError) {
+  if (typeof window === 'undefined') return () => {};
+  let unsubscribe = null;
+  let active = true;
+
+  getClientDb().then(async (db) => {
+    if (!db || !active) return;
+    try {
+      const { doc, onSnapshot } = await import('firebase/firestore');
+      const { parseExamFilterList } = await import('./utils/examFilters');
+      const ref = doc(db, 'jobs', 'settings_examFilters');
+      unsubscribe = onSnapshot(ref, (snapshot) => {
+        if (snapshot.exists()) {
+          const data = snapshot.data();
+          const items = parseExamFilterList(data?.items);
+          if (items.length > 0) {
+            examFiltersCache = { data: items, timestamp: Date.now() };
+            onUpdate(items);
+          }
+        }
+      }, (err) => {
+        console.warn('Exam filters subscription error:', err);
+        if (onError) onError(err);
+      });
+    } catch (e) {
+      console.warn('Could not subscribe to exam filters:', e);
+      if (onError) onError(e);
+    }
+  });
+
+  return () => {
+    active = false;
+    if (typeof unsubscribe === 'function') unsubscribe();
+  };
 }
 
 

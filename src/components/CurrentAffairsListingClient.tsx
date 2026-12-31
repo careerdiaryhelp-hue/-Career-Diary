@@ -5,9 +5,19 @@ import Header from './Header';
 import Navbar from './Navbar';
 import Footer from './Footer';
 import { DisplayAd, SidebarAd, InFeedAd } from './AdSenseBanner';
-import { fetchCurrentAffairsOnce, cleanJobId } from '../firebase';
+import { fetchCurrentAffairsOnce, fetchExamFiltersOnce, cleanJobId } from '../firebase';
+import ExamFilterBar from './ExamFilterBar';
 import {
-  Calendar, Search, Newspaper, ArrowRight, Share2, Sparkles, BookOpen,
+  DEFAULT_EXAM_FILTERS,
+  buildExamFilterOptions,
+  matchesExamFilter,
+  loadCachedExamFilters,
+  saveCachedExamFilters,
+  parseExamFilterList,
+  EXAM_FILTERS_TS_KEY
+} from '../utils/examFilters';
+import {
+  Calendar, Newspaper, ArrowRight, Share2, Sparkles, BookOpen,
   CheckCircle2, Clock, Flame, Tag, HelpCircle
 } from 'lucide-react';
 
@@ -15,6 +25,7 @@ interface CurrentAffairsPost {
   id: string;
   slug: string;
   title: string;
+  exam?: string;
   date?: string;
   postDate?: string;
   category?: string;
@@ -30,6 +41,8 @@ export default function CurrentAffairsListingClient({ initialPosts = [] }: { ini
   const [posts, setPosts] = useState<CurrentAffairsPost[]>(initialPosts);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
+  const [selectedExam, setSelectedExam] = useState('ALL');
+  const [customExams, setCustomExams] = useState<string[]>(DEFAULT_EXAM_FILTERS);
 
   useEffect(() => {
     let active = true;
@@ -101,26 +114,70 @@ export default function CurrentAffairsListingClient({ initialPosts = [] }: { ini
         });
     }
 
+    const cachedExams = loadCachedExamFilters();
+    if (cachedExams && cachedExams.length > 0) {
+      setCustomExams(cachedExams);
+    }
+    const lastExamFetch = Number(localStorage.getItem(EXAM_FILTERS_TS_KEY) || 0);
+    if (isAdminUser) {
+      fetchExamFiltersOnce(true).then(fresh => {
+        const cleaned = parseExamFilterList(fresh);
+        if (active && cleaned.length > 0) {
+          saveCachedExamFilters(cleaned);
+          setCustomExams(cleaned);
+        }
+      }).catch(() => {});
+    } else if (Date.now() - lastExamFetch >= 300000 || !cachedExams) {
+      fetch('/api/exam-filters')
+        .then(res => res.ok ? res.json() : Promise.reject())
+        .then(fresh => {
+          const cleaned = parseExamFilterList(fresh);
+          if (active && cleaned.length > 0) {
+            saveCachedExamFilters(cleaned);
+            setCustomExams(cleaned);
+          }
+        })
+        .catch(() => {
+          fetchExamFiltersOnce(false).then(fresh => {
+            const cleaned = parseExamFilterList(fresh);
+            if (active && cleaned.length > 0) {
+              saveCachedExamFilters(cleaned);
+              setCustomExams(cleaned);
+            }
+          }).catch(() => {});
+        });
+    }
+
     return () => {
       active = false;
     };
   }, []);
 
+  const exams = React.useMemo(
+    () => buildExamFilterOptions(customExams, posts),
+    [customExams, posts]
+  );
   const categories = ['ALL', 'Daily Current Affairs', 'Monthly Current Affairs', 'GK Questions', 'Exam Special'];
 
   const filteredPosts = posts.filter((post) => {
     if (!post || post.status === 'Draft') return false;
+    const q = searchQuery.trim().toLowerCase();
     const matchesSearch =
-      !searchQuery.trim() ||
-      (post.title && post.title.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (post.description && post.description.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (post.date && post.date.toLowerCase().includes(searchQuery.toLowerCase()));
+      !q ||
+      (post.title && post.title.toLowerCase().includes(q)) ||
+      (post.description && post.description.toLowerCase().includes(q)) ||
+      (post.exam && post.exam.toLowerCase().includes(q)) ||
+      (post.category && post.category.toLowerCase().includes(q)) ||
+      (post.date && post.date.toLowerCase().includes(q)) ||
+      (Array.isArray(post.tags) && post.tags.some(t => String(t).toLowerCase().includes(q)));
 
     const matchesCategory =
       selectedCategory === 'ALL' ||
       (post.category && post.category.toLowerCase() === selectedCategory.toLowerCase());
 
-    return matchesSearch && matchesCategory;
+    const matchesExam = matchesExamFilter(post, selectedExam);
+
+    return matchesSearch && matchesCategory && matchesExam;
   });
 
   return (
@@ -168,72 +225,48 @@ export default function CurrentAffairsListingClient({ initialPosts = [] }: { ini
           </div>
         </div>
 
-        {/* Search & Category Filter Bar */}
-        <div
-          style={{
-            background: '#ffffff',
-            borderRadius: '14px',
-            padding: '16px 20px',
-            boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-            border: '1px solid #e2e8f0',
-            marginBottom: '24px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '14px'
-          }}
-        >
-          {/* Search Box */}
-          <div style={{ position: 'relative', width: '100%' }}>
-            <Search
-              size={18}
-              style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }}
-            />
-            <input
-              type="text"
-              placeholder="Search by topic, date, or exam name (e.g., 25 October, SSC, Nobel Prize)..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              style={{
-                width: '100%',
-                padding: '12px 14px 12px 42px',
-                borderRadius: '10px',
-                border: '1.5px solid #cbd5e1',
-                fontSize: '0.95rem',
-                outline: 'none',
-                fontFamily: 'inherit',
-                transition: 'border-color 0.2s',
-                boxSizing: 'border-box'
-              }}
-            />
-          </div>
-
-          {/* Category Filter Pills */}
-          <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: '4px' }}>
-            {categories.map((cat) => {
-              const active = selectedCategory === cat;
-              return (
-                <button
-                  key={cat}
-                  onClick={() => setSelectedCategory(cat)}
-                  style={{
-                    padding: '6px 14px',
-                    borderRadius: '20px',
-                    fontSize: '0.82rem',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    border: active ? '1.5px solid #2563eb' : '1.5px solid #e2e8f0',
-                    background: active ? '#2563eb' : '#ffffff',
-                    color: active ? '#ffffff' : '#475569',
-                    transition: 'all 0.15s ease'
-                  }}
-                >
-                  {cat === 'ALL' ? '🌐 All Topics' : cat}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        {/* Search, Exam & Category Filter Bar */}
+        <ExamFilterBar
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          searchPlaceholder="Search quiz by topic, date, or exam name (e.g. BPSC, BSSC CGL, SSC CGL, RRB NTPC)..."
+          exams={exams}
+          selectedExam={selectedExam}
+          onSelectExam={setSelectedExam}
+          accentColor="#2563eb"
+          label="EXAM:"
+          extraRow={
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflowX: 'auto', paddingBottom: '2px' }}>
+              <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', marginRight: '4px', whiteSpace: 'nowrap' }}>
+                TOPIC:
+              </span>
+              {categories.map((cat) => {
+                const active = selectedCategory === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat)}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: '20px',
+                      fontSize: '0.78rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      border: active ? '1.5px solid #1e40af' : '1px solid #e2e8f0',
+                      background: active ? '#eff6ff' : '#ffffff',
+                      color: active ? '#1e40af' : '#475569',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    {cat === 'ALL' ? 'All Topics' : cat}
+                  </button>
+                );
+              })}
+            </div>
+          }
+        />
 
         {/* Content Layout with Sidebar */}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr minmax(0, 320px)', gap: '24px' }} className="ca-grid-layout">
@@ -272,23 +305,40 @@ export default function CurrentAffairsListingClient({ initialPosts = [] }: { ini
                       >
                         {/* Meta Row */}
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
-                          <span
-                            style={{
-                              background: '#eff6ff',
-                              color: '#1d4ed8',
-                              fontSize: '0.75rem',
-                              fontWeight: 700,
-                              padding: '3px 10px',
-                              borderRadius: '12px',
-                              textTransform: 'uppercase',
-                              letterSpacing: '0.4px',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px'
-                            }}
-                          >
-                            <Tag size={12} /> {post.category || 'Daily Current Affairs'}
-                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                            <span
+                              style={{
+                                background: '#eff6ff',
+                                color: '#1d4ed8',
+                                fontSize: '0.75rem',
+                                fontWeight: 700,
+                                padding: '3px 10px',
+                                borderRadius: '12px',
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.4px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px'
+                              }}
+                            >
+                              <Tag size={12} /> {post.category || 'Daily Current Affairs'}
+                            </span>
+                            {post.exam && (
+                              <span
+                                style={{
+                                  background: '#ecfdf5',
+                                  color: '#047857',
+                                  border: '1px solid #a7f3d0',
+                                  fontSize: '0.72rem',
+                                  fontWeight: 700,
+                                  padding: '2px 8px',
+                                  borderRadius: '10px'
+                                }}
+                              >
+                                {post.exam}
+                              </span>
+                            )}
+                          </div>
 
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: '#64748b' }}>
                             <Calendar size={14} />

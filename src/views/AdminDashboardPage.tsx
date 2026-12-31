@@ -52,8 +52,16 @@ import {
   syncCurrentAffairsSummaryFromDocs,
   syncPyqSummaryFromDocs,
   syncTestSeriesSummaryFromDocs,
-  clearLiveJobsBrowserCache
+  clearLiveJobsBrowserCache,
+  fetchExamFiltersOnce,
+  saveExamFiltersToFirestore,
+  subscribeToExamFilters
 } from '../firebase';
+import {
+  DEFAULT_EXAM_FILTERS,
+  normalizeExamName,
+  parseExamFilterList
+} from '../utils/examFilters';
 import { extractQuestionsFromContent } from '../data/questionExtractor';
 import { parseQuizJson, parseQuizZip, attachImagesToQuestions, optimizeQuizQuestionsImages } from '../utils/quizParser';
 import {
@@ -1104,6 +1112,173 @@ function QuizFifthOptionSettings({
   );
 }
 
+function CustomExamFiltersManager({
+  examFilters,
+  onAdd,
+  onRemove,
+  onReset,
+  saving,
+  accentColor = '#059669'
+}: any) {
+  const [inputValue, setInputValue] = useState('');
+
+  const handleSubmitAdd = async () => {
+    const clean = normalizeExamName(inputValue);
+    if (!clean) return;
+    const ok = await onAdd(clean);
+    if (ok) setInputValue('');
+  };
+
+  return (
+    <div
+      style={{
+        background: '#ffffff',
+        border: '1.5px solid #cbd5e1',
+        borderRadius: '14px',
+        padding: '16px 20px',
+        marginBottom: '22px',
+        boxShadow: '0 2px 6px rgba(0,0,0,0.03)'
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+        <div>
+          <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#0f172a' }}>
+            🏷️ Custom Exam Filters (PYQ, Test Series &amp; Quiz)
+          </div>
+          <div style={{ fontSize: '0.76rem', color: '#64748b', marginTop: '2px' }}>
+            यहाँ से नया Exam जोड़ें या हटाएँ — यह Filter Bar <strong>PYQ</strong>, <strong>Test Series</strong> और <strong>Quiz</strong> तीनों पेज पर लाइव दिखेगा।
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={onReset}
+          style={{
+            padding: '5px 10px',
+            borderRadius: '6px',
+            border: '1px solid #cbd5e1',
+            background: '#f8fafc',
+            color: '#475569',
+            fontSize: '0.75rem',
+            fontWeight: 600,
+            cursor: saving ? 'not-allowed' : 'pointer'
+          }}
+        >
+          Reset Defaults
+        </button>
+      </div>
+
+      {/* Add new custom exam input */}
+      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+        <input
+          type="text"
+          value={inputValue}
+          onChange={(e) => setInputValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              handleSubmitAdd();
+            }
+          }}
+          placeholder="नया Exam नाम लिखें (e.g. BPSC TRE, Bihar Daroga, UPPSC, CTET)..."
+          style={{
+            flex: '1 1 260px',
+            padding: '9px 12px',
+            borderRadius: '8px',
+            border: '1.5px solid #cbd5e1',
+            fontSize: '0.88rem',
+            outline: 'none',
+            boxSizing: 'border-box'
+          }}
+        />
+        <button
+          type="button"
+          disabled={saving || !inputValue.trim()}
+          onClick={handleSubmitAdd}
+          style={{
+            padding: '9px 16px',
+            borderRadius: '8px',
+            border: 'none',
+            background: saving || !inputValue.trim() ? '#94a3b8' : accentColor,
+            color: '#ffffff',
+            fontSize: '0.85rem',
+            fontWeight: 700,
+            cursor: saving || !inputValue.trim() ? 'not-allowed' : 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            whiteSpace: 'nowrap'
+          }}
+        >
+          <Plus size={15} />
+          <span>{saving ? 'Saving...' : 'Add Custom Exam'}</span>
+        </button>
+      </div>
+
+      {/* Active Pills with delete */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+        <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
+          EXAM:
+        </span>
+        <span
+          style={{
+            padding: '5px 12px',
+            borderRadius: '20px',
+            background: accentColor,
+            color: '#ffffff',
+            fontSize: '0.78rem',
+            fontWeight: 700
+          }}
+        >
+          ALL
+        </span>
+        {(examFilters || []).map((examName) => (
+          <span
+            key={examName}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '5px 10px 5px 12px',
+              borderRadius: '20px',
+              border: '1px solid #cbd5e1',
+              background: '#f8fafc',
+              color: '#1e293b',
+              fontSize: '0.78rem',
+              fontWeight: 700
+            }}
+          >
+            <span>{examName}</span>
+            <button
+              type="button"
+              disabled={saving}
+              title={`Remove ${examName}`}
+              onClick={() => onRemove(examName)}
+              style={{
+                border: 'none',
+                background: '#e2e8f0',
+                color: '#475569',
+                borderRadius: '50%',
+                width: '18px',
+                height: '18px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: saving ? 'not-allowed' : 'pointer',
+                padding: 0,
+                fontSize: '0.72rem',
+                lineHeight: 1
+              }}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function AdminDashboardPage({
   jobs,
   onAddJob,
@@ -1207,6 +1382,7 @@ export default function AdminDashboardPage({
   const [caPreviewPageSize, setCaPreviewPageSize] = useState<number>(10);
   const [caForm, setCaForm] = useState({
     title: '',
+    exam: '',
     postDate: '',
     category: 'Daily Current Affairs',
     slug: '',
@@ -1387,6 +1563,87 @@ export default function AdminDashboardPage({
       if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
+
+  // ── Custom Exam Filter Pills (Shared across PYQ, Test Series & Quiz) ──
+  const [examFilters, setExamFilters] = useState<string[]>([...DEFAULT_EXAM_FILTERS]);
+  const [examFiltersSaving, setExamFiltersSaving] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let unsubscribe = null;
+    fetchExamFiltersOnce(true).then(items => {
+      const cleaned = parseExamFilterList(items);
+      if (active && cleaned.length > 0) setExamFilters(cleaned);
+    }).catch(() => {});
+
+    try {
+      unsubscribe = subscribeToExamFilters((items) => {
+        const cleaned = parseExamFilterList(items);
+        if (active && cleaned.length > 0) setExamFilters(cleaned);
+      });
+    } catch (_) {}
+
+    return () => {
+      active = false;
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, []);
+
+  const handleAddCustomExamFilter = async (rawName) => {
+    const clean = normalizeExamName(rawName);
+    if (!clean || clean.toLowerCase() === 'all') return false;
+    if (examFilters.some(e => e.toLowerCase() === clean.toLowerCase())) {
+      showToast(`"${clean}" पहले से Exam Filter में मौजूद है।`, 'info');
+      return false;
+    }
+    const nextList = [...examFilters, clean];
+    setExamFiltersSaving(true);
+    try {
+      const res = await saveExamFiltersToFirestore(nextList);
+      if (!res || !res.success) throw res?.error || new Error('Save failed');
+      setExamFilters(res.items);
+      showToast(`✅ "${clean}" Exam Filter में जुड़ गया — PYQ, Test Series और Quiz पर live!`, 'success');
+      return true;
+    } catch (err) {
+      showToast('Exam save करने में error: ' + (err?.message || String(err)), 'error');
+      return false;
+    } finally {
+      setExamFiltersSaving(false);
+    }
+  };
+
+  const handleRemoveCustomExamFilter = async (targetName) => {
+    const nextList = examFilters.filter(e => e.toLowerCase() !== String(targetName).toLowerCase());
+    if (nextList.length === 0) {
+      showToast('कम से कम 1 Exam Filter रहना जरूरी है।', 'info');
+      return;
+    }
+    setExamFiltersSaving(true);
+    try {
+      const res = await saveExamFiltersToFirestore(nextList);
+      if (!res || !res.success) throw res?.error || new Error('Save failed');
+      setExamFilters(res.items);
+      showToast(`"${targetName}" Exam Filter से हटा दिया गया।`, 'info');
+    } catch (err) {
+      showToast('Exam हटाने में error: ' + (err?.message || String(err)), 'error');
+    } finally {
+      setExamFiltersSaving(false);
+    }
+  };
+
+  const handleResetExamFilters = async () => {
+    setExamFiltersSaving(true);
+    try {
+      const res = await saveExamFiltersToFirestore([...DEFAULT_EXAM_FILTERS]);
+      if (!res || !res.success) throw res?.error || new Error('Save failed');
+      setExamFilters(res.items);
+      showToast('Exam Filters default list पर reset हो गए।', 'success');
+    } catch (err) {
+      showToast('Reset error: ' + (err?.message || String(err)), 'error');
+    } finally {
+      setExamFiltersSaving(false);
+    }
+  };
 
   // Search state for Latest Updates and Featured Posts manager sections
   const [latestSearchQuery, setLatestSearchQuery] = useState('');
@@ -5951,6 +6208,7 @@ export default function AdminDashboardPage({
     setCaPreviewPage(1);
     setCaForm({
       title: `Daily Current Affairs ${dateStr} – 50 MCQs Mock Test (30 Minutes)`,
+      exam: '',
       postDate: `${dateStr} | 08:00 AM`,
       category: 'Daily Current Affairs',
       slug: `daily-current-affairs-${cleanSlug(dateStr)}`,
@@ -6011,6 +6269,7 @@ export default function AdminDashboardPage({
 
     setCaForm({
       title: fullItem.title || '',
+      exam: fullItem.exam || '',
       postDate: fullItem.postDate || fullItem.date || '',
       category: fullItem.category || 'Daily Current Affairs',
       slug: fullItem.slug || cleanSlug(fullItem.title) || safeId,
@@ -6504,6 +6763,16 @@ export default function AdminDashboardPage({
           </div>
         )}
 
+        {/* Custom Exam Filter Manager (Shared across PYQ, Test Series & Quiz) */}
+        <CustomExamFiltersManager
+          examFilters={examFilters}
+          onAdd={handleAddCustomExamFilter}
+          onRemove={handleRemoveCustomExamFilter}
+          onReset={handleResetExamFilters}
+          saving={examFiltersSaving}
+          accentColor="#2563eb"
+        />
+
         {/* Create / Edit Form Card */}
         {showCaForm && (
           <div
@@ -6614,6 +6883,33 @@ export default function AdminDashboardPage({
                       boxSizing: 'border-box'
                     }}
                   />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#475569', marginBottom: '6px', textTransform: 'uppercase' }}>
+                    EXAM NAME (OPTIONAL FILTER)
+                  </label>
+                  <input
+                    type="text"
+                    list="ca-exam-list"
+                    value={caForm.exam || ''}
+                    onChange={(e) => setCaForm(prev => ({ ...prev, exam: e.target.value }))}
+                    placeholder="e.g. BPSC, BSSC CGL, SSC CGL"
+                    style={{
+                      width: '100%',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: '1px solid #cbd5e1',
+                      fontSize: '0.9rem',
+                      fontWeight: 600,
+                      boxSizing: 'border-box'
+                    }}
+                  />
+                  <datalist id="ca-exam-list">
+                    {examFilters.map(ex => (
+                      <option key={ex} value={ex} />
+                    ))}
+                  </datalist>
                 </div>
 
                 <div>
@@ -7138,9 +7434,16 @@ export default function AdminDashboardPage({
                           </div>
                         </td>
                         <td style={{ padding: '14px 16px' }}>
-                          <span style={{ background: '#eff6ff', color: '#1d4ed8', fontSize: '0.76rem', fontWeight: 700, padding: '3px 8px', borderRadius: '4px', whiteSpace: 'nowrap' }}>
-                            {item.category || 'Daily Current Affairs'}
-                          </span>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                            <span style={{ background: '#eff6ff', color: '#1d4ed8', fontSize: '0.76rem', fontWeight: 700, padding: '3px 8px', borderRadius: '4px', whiteSpace: 'nowrap' }}>
+                              {item.category || 'Daily Current Affairs'}
+                            </span>
+                            {item.exam && (
+                              <span style={{ background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', fontSize: '0.7rem', fontWeight: 700, padding: '2px 7px', borderRadius: '4px', whiteSpace: 'nowrap' }}>
+                                {item.exam}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td style={{ padding: '14px 16px' }}>
                           <span style={{
@@ -7823,6 +8126,16 @@ export default function AdminDashboardPage({
           </div>
         )}
 
+        {/* Custom Exam Filter Manager (Shared across PYQ, Test Series & Quiz) */}
+        <CustomExamFiltersManager
+          examFilters={examFilters}
+          onAdd={handleAddCustomExamFilter}
+          onRemove={handleRemoveCustomExamFilter}
+          onReset={handleResetExamFilters}
+          saving={examFiltersSaving}
+          accentColor="#059669"
+        />
+
         {/* Create / Edit PYQ Form */}
         {showPyqForm && (
           <div
@@ -7934,19 +8247,9 @@ export default function AdminDashboardPage({
                     }}
                   />
                   <datalist id="pyq-exam-list">
-                    <option value="BPSC" />
-                    <option value="BSSC CGL" />
-                    <option value="BSSC Inter Level" />
-                    <option value="SSC CGL" />
-                    <option value="SSC CHSL" />
-                    <option value="SSC GD" />
-                    <option value="RRB NTPC" />
-                    <option value="RRB Group D" />
-                    <option value="RRB ALP" />
-                    <option value="BPSC Teacher TRE" />
-                    <option value="BPSC 70th" />
-                    <option value="Banking PO/Clerk" />
-                    <option value="CTET / STET" />
+                    {Array.from(new Set([...examFilters, 'BSSC Inter Level', 'SSC CHSL', 'RRB NTPC', 'RRB Group D', 'RRB ALP', 'BPSC Teacher TRE', 'BPSC 70th', 'Banking PO/Clerk', 'CTET / STET'])).map(ex => (
+                      <option key={ex} value={ex} />
+                    ))}
                   </datalist>
                 </div>
 
@@ -9221,6 +9524,16 @@ export default function AdminDashboardPage({
           </div>
         )}
 
+        {/* Custom Exam Filter Manager (Shared across PYQ, Test Series & Quiz) */}
+        <CustomExamFiltersManager
+          examFilters={examFilters}
+          onAdd={handleAddCustomExamFilter}
+          onRemove={handleRemoveCustomExamFilter}
+          onReset={handleResetExamFilters}
+          saving={examFiltersSaving}
+          accentColor="#c2185b"
+        />
+
         {/* Create / Edit Test Series Form */}
         {showTsForm && (
           <div
@@ -9327,17 +9640,9 @@ export default function AdminDashboardPage({
                     }}
                   />
                   <datalist id="ts-exam-list">
-                    <option value="BSSC CGL" />
-                    <option value="BSSC Inter Level" />
-                    <option value="SSC CGL" />
-                    <option value="SSC CHSL" />
-                    <option value="SSC GD" />
-                    <option value="RRB NTPC" />
-                    <option value="RRB Group D" />
-                    <option value="RRB ALP" />
-                    <option value="BPSC Teacher TRE" />
-                    <option value="Bihar Police SI" />
-                    <option value="CTET / STET" />
+                    {Array.from(new Set([...examFilters, 'BSSC Inter Level', 'SSC CHSL', 'RRB NTPC', 'RRB Group D', 'RRB ALP', 'BPSC Teacher TRE', 'Bihar Police SI', 'CTET / STET'])).map(ex => (
+                      <option key={ex} value={ex} />
+                    ))}
                   </datalist>
                 </div>
 

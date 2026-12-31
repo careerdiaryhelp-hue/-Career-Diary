@@ -6,7 +6,17 @@ import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { DisplayAd, Dis2Ad, Ds3Ad } from '../components/AdSenseBanner';
 import { QuizSet, Question, getAllQuizSets, getQuizSetBySlug, getQuizSetByExamAndSet } from '../data/quizRegistry';
-import { subscribeToTestSeries, fetchTestSeriesOnce, fetchTestSeriesBySlug } from '../firebase';
+import { subscribeToTestSeries, fetchTestSeriesOnce, fetchTestSeriesBySlug, fetchExamFiltersOnce } from '../firebase';
+import ExamFilterBar from '../components/ExamFilterBar';
+import {
+  DEFAULT_EXAM_FILTERS,
+  buildExamFilterOptions,
+  matchesExamFilter,
+  loadCachedExamFilters,
+  saveCachedExamFilters,
+  parseExamFilterList,
+  EXAM_FILTERS_TS_KEY
+} from '../utils/examFilters';
 import { extractQuestionsFromContent } from '../data/questionExtractor';
 import {
   QuizLanguage,
@@ -328,6 +338,9 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
   });
 
   const [mode, setMode] = useState<'hub' | 'study' | 'test' | 'result'>(initialMode);
+  const [hubSearchQuery, setHubSearchQuery] = useState<string>('');
+  const [hubSelectedExam, setHubSelectedExam] = useState<string>('ALL');
+  const [customExamFilters, setCustomExamFilters] = useState<string[]>(DEFAULT_EXAM_FILTERS);
 
   // ───────── STUDY MODE STATE ─────────
   const [studyTopic, setStudyTopic] = useState<string>('All');
@@ -587,17 +600,79 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
 
   // Subscribe to real-time Test Series updates from Firestore
   useEffect(() => {
+    let active = true;
     let unsubscribe: any = null;
     fetchTestSeriesOnce().then((items: any[]) => {
-      if (Array.isArray(items) && items.length > 0) {
+      if (active && Array.isArray(items) && items.length > 0) {
         mergeDynamicSets(items);
       }
     }).catch(() => {});
 
+    const cachedExams = loadCachedExamFilters();
+    if (cachedExams && cachedExams.length > 0) {
+      setCustomExamFilters(cachedExams);
+    }
+    const isAdminUser = typeof window !== 'undefined' && (
+      localStorage.getItem('career_diary_admin') === 'true' ||
+      window.location.search.includes('admin')
+    );
+    const lastExamFetch = typeof window !== 'undefined' ? Number(localStorage.getItem(EXAM_FILTERS_TS_KEY) || 0) : 0;
+    if (isAdminUser) {
+      fetchExamFiltersOnce(true).then((fresh: any) => {
+        const cleaned = parseExamFilterList(fresh);
+        if (active && cleaned.length > 0) {
+          saveCachedExamFilters(cleaned);
+          setCustomExamFilters(cleaned);
+        }
+      }).catch(() => {});
+    } else if (Date.now() - lastExamFetch >= 300000 || !cachedExams) {
+      fetch('/api/exam-filters')
+        .then(res => res.ok ? res.json() : Promise.reject())
+        .then(fresh => {
+          const cleaned = parseExamFilterList(fresh);
+          if (active && cleaned.length > 0) {
+            saveCachedExamFilters(cleaned);
+            setCustomExamFilters(cleaned);
+          }
+        })
+        .catch(() => {
+          fetchExamFiltersOnce(false).then((fresh: any) => {
+            const cleaned = parseExamFilterList(fresh);
+            if (active && cleaned.length > 0) {
+              saveCachedExamFilters(cleaned);
+              setCustomExamFilters(cleaned);
+            }
+          }).catch(() => {});
+        });
+    }
+
     return () => {
+      active = false;
       if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, [initialSlug]);
+
+  const hubExams = useMemo(
+    () => buildExamFilterOptions(customExamFilters, allSets),
+    [customExamFilters, allSets]
+  );
+
+  const filteredHubSets = useMemo(() => {
+    const q = hubSearchQuery.trim().toLowerCase();
+    return allSets.filter((set) => {
+      const matchesSearch =
+        !q ||
+        (set.title && set.title.toLowerCase().includes(q)) ||
+        (set.exam && set.exam.toLowerCase().includes(q)) ||
+        (set.subject && set.subject.toLowerCase().includes(q)) ||
+        (set.subtitle && set.subtitle.toLowerCase().includes(q)) ||
+        (set.description && set.description.toLowerCase().includes(q)) ||
+        (set.category && set.category.toLowerCase().includes(q)) ||
+        Object.keys(set.topicsSummary || {}).some(t => t.toLowerCase().includes(q));
+      const matchesExam = matchesExamFilter(set, hubSelectedExam);
+      return matchesSearch && matchesExam;
+    });
+  }, [allSets, hubSearchQuery, hubSelectedExam]);
 
   // ───────── TEST / STUDY NAVIGATION ACTIONS ─────────
   const startTest = () => {
@@ -1478,21 +1553,84 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
               </div>
             </div>
 
+            {/* Search & Exam Filter Bar */}
+            <ExamFilterBar
+              searchQuery={hubSearchQuery}
+              onSearchChange={setHubSearchQuery}
+              searchPlaceholder="Search by exam name (e.g. BPSC, BSSC CGL, SSC CGL, RRB NTPC, Bihar Police)..."
+              exams={hubExams}
+              selectedExam={hubSelectedExam}
+              onSelectExam={setHubSelectedExam}
+              accentColor="#2563eb"
+              label="EXAM:"
+            />
+
             {/* Section Heading */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '18px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '18px', flexWrap: 'wrap', gap: '8px' }}>
               <div>
                 <h2 style={{ fontSize: '1.35rem', fontWeight: 700, margin: 0, color: '#0f172a' }}>
-                  उपलब्ध मॉक टेस्ट और अध्ययन सेट (Available Sets)
+                  {hubSelectedExam === 'ALL'
+                    ? `उपलब्ध मॉक टेस्ट और अध्ययन सेट (${filteredHubSets.length})`
+                    : `${hubSelectedExam} Mock Tests (${filteredHubSets.length})`}
                 </h2>
                 <p style={{ margin: '4px 0 0', fontSize: '0.88rem', color: '#64748b' }}>
                   अपनी परीक्षा चुनें और अभ्यास या लाइव टेस्ट शुरू करें
                 </p>
               </div>
+              {(hubSelectedExam !== 'ALL' || hubSearchQuery.trim()) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHubSelectedExam('ALL');
+                    setHubSearchQuery('');
+                  }}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    background: '#ffffff',
+                    color: '#475569',
+                    fontSize: '0.8rem',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Reset Filters
+                </button>
+              )}
             </div>
 
             {/* Set Cards Grid */}
+            {filteredHubSets.length === 0 ? (
+              <div style={{ backgroundColor: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', padding: '44px 20px', textAlign: 'center', color: '#64748b' }}>
+                <HelpCircle size={42} style={{ margin: '0 auto 12px', color: '#94a3b8' }} />
+                <h3 style={{ margin: '0 0 6px', fontSize: '1.1rem', color: '#0f172a' }}>No mock tests found</h3>
+                <p style={{ margin: '0 0 14px', fontSize: '0.9rem' }}>
+                  Try searching with a different keyword or select another exam filter.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHubSelectedExam('ALL');
+                    setHubSearchQuery('');
+                  }}
+                  style={{
+                    padding: '8px 18px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    background: '#2563eb',
+                    color: '#ffffff',
+                    fontWeight: 700,
+                    fontSize: '0.86rem',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Show All Test Series
+                </button>
+              </div>
+            ) : (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '20px' }}>
-              {allSets.map(set => {
+              {filteredHubSets.map(set => {
                 const setPat = resolveQuizPattern(set, set.questions);
                 return (
                 <div
@@ -1650,6 +1788,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 );
               })}
             </div>
+            )}
 
             {/* Display Ad Slot in Hub View */}
             <div style={{ marginTop: '36px' }}>

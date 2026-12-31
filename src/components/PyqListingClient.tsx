@@ -5,10 +5,20 @@ import Header from './Header';
 import Navbar from './Navbar';
 import Footer from './Footer';
 import { DisplayAd, SquareAd } from './AdSenseBanner';
-import { fetchPyqOnce, cleanJobId } from '../firebase';
+import { fetchPyqOnce, fetchExamFiltersOnce, cleanJobId } from '../firebase';
 import { formatQuizMark, resolveQuizPattern } from '../utils/quizPattern';
+import ExamFilterBar from './ExamFilterBar';
 import {
-  Calendar, Search, BookOpen, ArrowRight, Sparkles,
+  DEFAULT_EXAM_FILTERS,
+  buildExamFilterOptions,
+  matchesExamFilter,
+  loadCachedExamFilters,
+  saveCachedExamFilters,
+  parseExamFilterList,
+  EXAM_FILTERS_TS_KEY
+} from '../utils/examFilters';
+import {
+  Calendar, BookOpen, ArrowRight, Sparkles,
   CheckCircle2, Clock, Flame, Tag, HelpCircle, Award, Send, GraduationCap
 } from 'lucide-react';
 
@@ -45,6 +55,7 @@ export default function PyqListingClient({ initialPosts = [] }: { initialPosts: 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedExam, setSelectedExam] = useState('ALL');
   const [selectedYear, setSelectedYear] = useState('ALL');
+  const [customExams, setCustomExams] = useState<string[]>(DEFAULT_EXAM_FILTERS);
 
   useEffect(() => {
     let active = true;
@@ -116,27 +127,65 @@ export default function PyqListingClient({ initialPosts = [] }: { initialPosts: 
         });
     }
 
+    const cachedExams = loadCachedExamFilters();
+    if (cachedExams && cachedExams.length > 0) {
+      setCustomExams(cachedExams);
+    }
+    const lastExamFetch = Number(localStorage.getItem(EXAM_FILTERS_TS_KEY) || 0);
+    if (isAdminUser) {
+      fetchExamFiltersOnce(true).then(fresh => {
+        const cleaned = parseExamFilterList(fresh);
+        if (active && cleaned.length > 0) {
+          saveCachedExamFilters(cleaned);
+          setCustomExams(cleaned);
+        }
+      }).catch(() => {});
+    } else if (Date.now() - lastExamFetch >= 300000 || !cachedExams) {
+      fetch('/api/exam-filters')
+        .then(res => res.ok ? res.json() : Promise.reject())
+        .then(fresh => {
+          const cleaned = parseExamFilterList(fresh);
+          if (active && cleaned.length > 0) {
+            saveCachedExamFilters(cleaned);
+            setCustomExams(cleaned);
+          }
+        })
+        .catch(() => {
+          fetchExamFiltersOnce(false).then(fresh => {
+            const cleaned = parseExamFilterList(fresh);
+            if (active && cleaned.length > 0) {
+              saveCachedExamFilters(cleaned);
+              setCustomExams(cleaned);
+            }
+          }).catch(() => {});
+        });
+    }
+
     return () => {
       active = false;
     };
   }, []);
 
-  const exams = ['ALL', 'BPSC', 'BSSC CGL', 'SSC CGL', 'Railway RRB NTPC', 'Bihar Police', 'SSC GD', 'Banking', 'State PSC'];
+  const exams = React.useMemo(
+    () => buildExamFilterOptions(customExams, posts),
+    [customExams, posts]
+  );
   const years = ['ALL', '2024', '2023', '2022', '2021'];
 
   const filteredPosts = posts.filter((post) => {
     if (!post || post.status === 'Draft') return false;
+    const q = searchQuery.trim().toLowerCase();
     const matchesSearch =
-      !searchQuery.trim() ||
-      (post.title && post.title.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (post.description && post.description.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (post.exam && post.exam.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (post.date && post.date.toLowerCase().includes(searchQuery.toLowerCase()));
+      !q ||
+      (post.title && post.title.toLowerCase().includes(q)) ||
+      (post.description && post.description.toLowerCase().includes(q)) ||
+      (post.exam && post.exam.toLowerCase().includes(q)) ||
+      (post.category && post.category.toLowerCase().includes(q)) ||
+      (post.date && post.date.toLowerCase().includes(q)) ||
+      (post.year && String(post.year).toLowerCase().includes(q)) ||
+      (Array.isArray(post.tags) && post.tags.some(t => String(t).toLowerCase().includes(q)));
 
-    const matchesExam =
-      selectedExam === 'ALL' ||
-      (post.exam && post.exam.toLowerCase() === selectedExam.toLowerCase()) ||
-      (post.category && post.category.toLowerCase().includes(selectedExam.toLowerCase()));
+    const matchesExam = matchesExamFilter(post, selectedExam);
 
     const matchesYear =
       selectedYear === 'ALL' ||
@@ -192,66 +241,16 @@ export default function PyqListingClient({ initialPosts = [] }: { initialPosts: 
         </div>
 
         {/* Search & Exam Filter Bar */}
-        <div
-          style={{
-            background: '#ffffff',
-            borderRadius: '14px',
-            padding: '18px 20px',
-            boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-            border: '1px solid #e2e8f0',
-            marginBottom: '24px'
-          }}
-        >
-          {/* Search Box */}
-          <div style={{ position: 'relative', marginBottom: '16px' }}>
-            <Search
-              size={18}
-              style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }}
-            />
-            <input
-              type="text"
-              placeholder="Search by exam name (e.g. BSSC CGL, SSC CGL, RRB NTPC, Bihar Police, 2024)..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              style={{
-                width: '100%',
-                padding: '12px 16px 12px 42px',
-                borderRadius: '10px',
-                border: '1.5px solid #cbd5e1',
-                fontSize: '0.95rem',
-                outline: 'none',
-                boxSizing: 'border-box',
-                transition: 'border-color 0.15s'
-              }}
-            />
-          </div>
-
-          {/* Exam Badges */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', marginRight: '4px' }}>
-              Exam:
-            </span>
-            {exams.map((exam) => (
-              <button
-                key={exam}
-                onClick={() => setSelectedExam(exam)}
-                style={{
-                  padding: '6px 14px',
-                  borderRadius: '20px',
-                  border: selectedExam === exam ? '1.5px solid #059669' : '1px solid #cbd5e1',
-                  background: selectedExam === exam ? '#059669' : '#ffffff',
-                  color: selectedExam === exam ? '#ffffff' : '#334155',
-                  fontSize: '0.82rem',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                {exam}
-              </button>
-            ))}
-          </div>
-        </div>
+        <ExamFilterBar
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          searchPlaceholder="Search by exam name (e.g. BPSC, BSSC CGL, SSC CGL, RRB NTPC, Bihar Police, 2024)..."
+          exams={exams}
+          selectedExam={selectedExam}
+          onSelectExam={setSelectedExam}
+          accentColor="#059669"
+          label="EXAM:"
+        />
 
         {/* Content Layout: Posts Grid + Sidebar */}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr minmax(0, 320px)', gap: '24px' }} className="pyq-layout-grid">
