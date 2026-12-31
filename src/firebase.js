@@ -175,6 +175,11 @@ function getPendingSaves() {
   } catch (_) { return []; }
 }
 
+export function getPendingSavesCount() {
+  if (typeof window === 'undefined') return 0;
+  return getPendingSaves().length;
+}
+
 function addPendingSave(job) {
   try {
     const pending = getPendingSaves().filter(j => j.id !== job.id);
@@ -185,9 +190,39 @@ function addPendingSave(job) {
 
 function removePendingSave(jobId) {
   try {
-    const pending = getPendingSaves().filter(j => j.id !== jobId && cleanJobId(j.id) !== jobId);
+    const cleanTarget = cleanJobId(jobId);
+    const pending = getPendingSaves().filter(j => {
+      if (!j) return false;
+      const jSafe = cleanJobId(j.id || j.slug || '');
+      return j.id !== jobId && j.slug !== jobId && (!cleanTarget || jSafe !== cleanTarget);
+    });
     localStorage.setItem(PENDING_SAVES_KEY, JSON.stringify(pending));
   } catch (_) {}
+}
+
+function isTransientFirestoreError(err) {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || err || '').toLowerCase();
+  if (['unavailable', 'deadline-exceeded', 'aborted', 'resource-exhausted', 'internal', 'cancelled'].includes(code)) {
+    return true;
+  }
+  return /unavailable|deadline|timeout|abort|network|fetch|offline|resource-exhausted|429|503/.test(msg);
+}
+
+async function withFirestoreRetry(fn, retries = 2, baseDelayMs = 600) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= retries || !isTransientFirestoreError(err)) {
+        throw err;
+      }
+      await new Promise(r => setTimeout(r, baseDelayMs * (attempt + 1)));
+    }
+  }
+  throw lastErr;
 }
 
 export function clearLiveJobsBrowserCache() {
@@ -323,64 +358,124 @@ export async function publishJobToFirestore(job, skipQueue = false) {
   return { success: false, error: lastError, queued: !skipQueue };
 }
 
-// Delete a job from Firestore (client-side only)
-export async function deleteJobFromFirestore(jobId) {
+// Delete a job from Firestore (client-side only) — fast direct batch delete with retries & persistent tombstones
+export async function deleteJobFromFirestore(jobId, itemMeta = null) {
   try {
-    const rawId = String(jobId || '').trim();
-    const safeId = cleanJobId(rawId);
-    if (!safeId && !rawId) return { success: false, error: new Error('Invalid Job ID') };
-    const db = await getClientDb();
-    if (!db) throw new Error('Firestore is only available in browser');
-    const { doc, getDoc, writeBatch } = await import('firebase/firestore');
-
-    bumpListMutation('settings_jobsSummary');
+    const rawValues = [
+      jobId,
+      itemMeta?.id,
+      itemMeta?.slug,
+    ]
+      .map(v => String(v || '').trim())
+      .filter(Boolean);
 
     const candidateDocIds = new Set();
-    if (safeId && !safeId.startsWith('settings_')) candidateDocIds.add(safeId);
-    if (rawId && rawId !== safeId && !rawId.includes('/') && !rawId.startsWith('settings_')) {
-      candidateDocIds.add(rawId);
-    }
-
-    const snaps = await Promise.all(
-      Array.from(candidateDocIds).map(async (docId) => {
-        const ref = doc(db, 'jobs', docId);
-        const snap = await getDoc(ref);
-        return { docId, ref, snap };
-      })
-    );
-
-    const refsToDelete = [];
     const deletedKeys = new Set();
-    if (safeId) deletedKeys.add(safeId);
-    for (const { docId, ref, snap } of snaps) {
-      if (snap.exists()) {
-        const data = snap.data() || {};
-        if (data.isSystemDoc) continue;
-        refsToDelete.push(ref);
-        const docSafeId = cleanJobId(data.id || data.slug || docId);
-        if (docSafeId) deletedKeys.add(docSafeId);
+
+    const isUnsafeSystemOrPrefixed = (val) => {
+      const low = val.toLowerCase();
+      return (
+        !val ||
+        val.includes('/') ||
+        low.startsWith('settings_') ||
+        low.startsWith('ca_') ||
+        low.startsWith('pyq_') ||
+        low.startsWith('ts_')
+      );
+    };
+
+    for (const raw of rawValues) {
+      if (!isUnsafeSystemOrPrefixed(raw)) candidateDocIds.add(raw);
+      const safe = cleanJobId(raw);
+      if (safe && !isUnsafeSystemOrPrefixed(safe)) {
+        candidateDocIds.add(safe);
+        deletedKeys.add(safe);
       }
     }
 
-    if (refsToDelete.length > 0) {
-      const batch = writeBatch(db);
-      refsToDelete.forEach((r) => batch.delete(r));
-      await batch.commit();
+    if (candidateDocIds.size === 0 && deletedKeys.size === 0) {
+      return { success: false, error: new Error('Invalid Job ID') };
     }
 
-    await removeJobFromSummaryDoc(db, Array.from(deletedKeys), rawId);
+    // Cancel any queued offline saves for this post so retryPendingSaves() can NEVER resurrect it
+    for (const k of [...deletedKeys, ...candidateDocIds]) {
+      removePendingSave(k);
+    }
+
+    const db = await getClientDb();
+    if (!db) throw new Error('Firestore is only available in browser');
+    const { doc, writeBatch } = await import('firebase/firestore');
+
+    bumpListMutation('settings_jobsSummary');
+    markKeyDeleted('settings_jobsSummary', Array.from(deletedKeys));
+
+    // Direct batch delete skips extra getDoc round-trips (Firestore delete on non-existent docs succeeds cleanly)
+    const refsToDelete = Array.from(candidateDocIds).map(docId => doc(db, 'jobs', docId));
+    if (refsToDelete.length > 0) {
+      await withFirestoreRetry(async () => {
+        const batch = writeBatch(db);
+        refsToDelete.forEach((r) => batch.delete(r));
+        await batch.commit();
+      }, 2, 700);
+    }
+
+    // Best-effort summary doc removal + persistent tombstone update (retried; never fails delete if doc is already gone)
+    try {
+      await removeJobFromSummaryDoc(db, Array.from(deletedKeys), String(jobId || '').trim());
+    } catch (sumErr) {
+      console.warn('Could not update settings_jobsSummary after delete (will self-heal on next sync):', sumErr);
+    }
+
     markKeyDeleted('settings_jobsSummary', Array.from(deletedKeys));
     bumpListMutation('settings_jobsSummary');
 
-    memoryCache.data = null;
-    memoryCache.timestamp = 0;
+    memoryCache.data = Array.isArray(memoryCache.data)
+      ? memoryCache.data.filter(j => !deletedKeys.has(cleanJobId(j?.id || j?.slug || '')))
+      : null;
+    memoryCache.timestamp = memoryCache.data ? Date.now() : 0;
     topFormsCache = { data: [], timestamp: 0 };
     candidateDocIds.forEach((docId) => DOC_MEM_CACHE.delete(`jobs/${docId}`));
     clearLiveJobsBrowserCache();
-    return { success: true, deletedDocsCount: refsToDelete.length };
+    return { success: true, deletedDocsCount: refsToDelete.length, deletedKeys: Array.from(deletedKeys) };
   } catch (error) {
     console.error('Error deleting job from Firestore:', error);
     return { success: false, error };
+  }
+}
+
+// Fetch ONLY Draft posts (usually 0-5 tiny docs) for fast Admin loading on slow networks
+export async function fetchFirestoreDraftsOnly() {
+  if (typeof window === 'undefined') return [];
+  try {
+    const db = await getClientDb();
+    if (!db) return [];
+    const { collection, query, where, getDocs } = await import('firebase/firestore');
+    const q = query(collection(db, 'jobs'), where('status', 'in', ['Draft', 'draft']));
+    const snap = await withFirestoreRetry(() => getDocs(q), 1, 600);
+    const drafts = [];
+    snap.forEach((d) => {
+      const data = d.data() || {};
+      const docId = String(d.id || data.id || '');
+      if (
+        docId &&
+        !docId.startsWith('settings_') &&
+        !docId.startsWith('ca_') &&
+        !docId.startsWith('ts_') &&
+        !docId.startsWith('pyq_') &&
+        !data.isTestSeries &&
+        !data.isChunk &&
+        !data.isPyq &&
+        !data.isCurrentAffairs &&
+        data.title &&
+        !isKeyRecentlyDeleted('settings_jobsSummary', cleanJobId(docId))
+      ) {
+        drafts.push({ id: docId, slug: data.slug || docId, ...data });
+      }
+    });
+    return drafts;
+  } catch (e) {
+    console.warn('Could not fetch Draft posts:', e);
+    return [];
   }
 }
 
@@ -808,17 +903,28 @@ async function upsertJobInSummaryDoc(db, jobDoc) {
   const summaryRef = doc(db, 'jobs', 'settings_jobsSummary');
   let existingItems = [];
   let existingIdMap = {};
+  let existingDeletedIds = [];
+  let loadedSummary = false;
   try {
     const snap = await getDoc(summaryRef);
+    loadedSummary = true;
     if (snap.exists()) {
       const d = snap.data();
       if (Array.isArray(d.items)) existingItems = d.items;
       if (d.idMap && typeof d.idMap === 'object') existingIdMap = d.idMap;
+      if (Array.isArray(d.deletedIds)) existingDeletedIds = d.deletedIds;
     }
-  } catch (_) {}
+  } catch (_) {
+    // Abort summary overwrite on transient read failure so existing items & deletedIds are never wiped
+    return;
+  }
+  if (!loadedSummary) return;
 
   const safeId = cleanJobId(jobDoc.id || jobDoc.slug || jobDoc.title);
   if (!safeId) return;
+
+  unmarkKeyDeleted('settings_jobsSummary', safeId);
+  const nextDeletedIds = existingDeletedIds.filter(k => cleanJobId(k) !== safeId).slice(0, 300);
 
   const isDraft = jobDoc.status === 'Draft' || jobDoc.status === 'draft';
   const filteredItems = existingItems.filter(p => cleanJobId(p?.id || p?.slug || '') !== safeId);
@@ -827,22 +933,24 @@ async function upsertJobInSummaryDoc(db, jobDoc) {
   }
 
   const nextList = isDraft ? filteredItems : [jobDoc, ...filteredItems];
-  const payload = buildJobsSummaryPayload(nextList, existingIdMap);
-  await setDoc(summaryRef, sanitizeFirestoreData(payload));
+  const payload = {
+    ...buildJobsSummaryPayload(nextList, existingIdMap),
+    deletedIds: nextDeletedIds,
+  };
+  await withFirestoreRetry(() => setDoc(summaryRef, sanitizeFirestoreData(payload)), 1, 600);
 }
 
 async function removeJobFromSummaryDoc(db, targetSafeIds, rawId = '') {
   const keys = new Set((Array.isArray(targetSafeIds) ? targetSafeIds : [targetSafeIds]).filter(Boolean));
   const rawLower = String(rawId || '').trim().toLowerCase();
   if (keys.size === 0 && !rawLower) return;
-  const { doc, runTransaction } = await import('firebase/firestore');
+  const { doc, getDoc, setDoc, runTransaction } = await import('firebase/firestore');
   const summaryRef = doc(db, 'jobs', 'settings_jobsSummary');
-  await runTransaction(db, async (tx) => {
-    const snap = await tx.get(summaryRef);
-    if (!snap.exists()) return;
-    const d = snap.data();
+
+  const buildNextFromData = (d = {}) => {
     const existingItems = Array.isArray(d.items) ? d.items : [];
     const existingIdMap = d.idMap && typeof d.idMap === 'object' ? { ...d.idMap } : {};
+    const existingDeleted = Array.isArray(d.deletedIds) ? d.deletedIds : [];
     keys.forEach((k) => delete existingIdMap[k]);
     const filteredItems = existingItems.filter((p) => {
       if (!p) return false;
@@ -853,9 +961,25 @@ async function removeJobFromSummaryDoc(db, targetSafeIds, rawId = '') {
       if (rawLower && (pRawId === rawLower || pRawSlug === rawLower)) return false;
       return true;
     });
-    const payload = buildJobsSummaryPayload(filteredItems, existingIdMap);
-    tx.set(summaryRef, sanitizeFirestoreData(payload));
-  });
+    const mergedDeleted = Array.from(new Set([...Array.from(keys), ...existingDeleted])).slice(0, 300);
+    return {
+      ...buildJobsSummaryPayload(filteredItems, existingIdMap),
+      deletedIds: mergedDeleted,
+    };
+  };
+
+  try {
+    await withFirestoreRetry(() => runTransaction(db, async (tx) => {
+      const snap = await tx.get(summaryRef);
+      const nextPayload = buildNextFromData(snap.exists() ? snap.data() : {});
+      tx.set(summaryRef, sanitizeFirestoreData(nextPayload));
+    }), 1, 700);
+  } catch (txErr) {
+    console.warn('Summary transaction failed on slow network, falling back to direct update:', txErr);
+    const snap = await getDoc(summaryRef);
+    const nextPayload = buildNextFromData(snap.exists() ? snap.data() : {});
+    await setDoc(summaryRef, sanitizeFirestoreData(nextPayload), { merge: true });
+  }
 }
 
 // Syncs jobs/settings_jobsSummary from Admin Dashboard (writes only if stale or missing)
@@ -884,7 +1008,17 @@ export async function syncJobsSummaryDoc(firestorePosts, force = false) {
       return { synced: false, aborted: true };
     }
 
-    const nextPayload = buildJobsSummaryPayload(valid);
+    const existingDeletedIds = snap.exists() && Array.isArray(snap.data()?.deletedIds)
+      ? snap.data().deletedIds
+      : [];
+    const localDeleted = Array.from(getLocalDeletedKeysSet('settings_jobsSummary'));
+    const mergedDeletedIds = Array.from(new Set([...localDeleted, ...existingDeletedIds])).slice(0, 300);
+    const mergedDeletedSet = new Set(mergedDeletedIds);
+
+    const nextPayload = {
+      ...buildJobsSummaryPayload(valid.filter(p => !mergedDeletedSet.has(cleanJobId(p?.id || p?.slug || '')))),
+      deletedIds: mergedDeletedIds,
+    };
     if (!force && snap.exists()) {
       const cur = snap.data();
       const curMap = cur?.idMap && typeof cur.idMap === 'object' ? cur.idMap : {};
@@ -1000,7 +1134,7 @@ export async function fetchFirestoreJobsOnce(forceFresh = false) {
 
       // 1. Primary path: single GET read of jobs/settings_jobsSummary (1 read instead of 150!)
       const summaryController = new AbortController();
-      const summaryTimeout = setTimeout(() => summaryController.abort(), 8000);
+      const summaryTimeout = setTimeout(() => summaryController.abort(), 15000);
       const summaryRes = await fetch(
         `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_jobsSummary`,
         {
@@ -1020,7 +1154,10 @@ export async function fetchFirestoreJobsOnce(forceFresh = false) {
         const raw = await summaryRes.json();
         const doc = parseFirestoreDoc(raw);
         if (Array.isArray(doc?.items)) {
-          const validItems = doc.items.filter(isValidJobListDoc);
+          if (Array.isArray(doc.deletedIds) && doc.deletedIds.length > 0) {
+            markKeyDeleted('settings_jobsSummary', doc.deletedIds);
+          }
+          const validItems = doc.items.filter((j) => isValidJobListDoc(j) && !isKeyRecentlyDeleted('settings_jobsSummary', cleanJobId(j?.id || j?.slug || '')));
           const idMap = doc.idMap && typeof doc.idMap === 'object' ? doc.idMap : null;
           memoryCache = {
             data: validItems,
@@ -1161,7 +1298,7 @@ export async function fetchFirestoreJobById(docId, collection = 'jobs', forceFre
       }
 
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
       const res = await fetch(
         `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/${collection}/${clean}?key=${firebaseConfig.apiKey}`,
         {
@@ -1423,9 +1560,54 @@ export function subscribeToTopForms(onUpdate) {
 }
 
 // Mutation tracking to prevent mount-time summary syncs from resurrecting just-deleted items
+// Persisted in localStorage so slow networks / reloads / static backup merges NEVER resurrect deleted posts
 const _listMutationSeq = new Map();
 const _recentlyDeletedKeys = new Map();
+const DELETED_KEYS_STORAGE_KEY = 'career_diary_deleted_keys_v1';
 const RECENT_DELETE_TTL_MS = 2 * 60 * 1000;
+const JOB_DELETE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days for deleted posts/static backups
+
+function readPersistedDeletedStore() {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(DELETED_KEYS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedDeletedStore(store) {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DELETED_KEYS_STORAGE_KEY, JSON.stringify(store));
+  } catch {}
+}
+
+function getLocalDeletedKeysSet(listDocId) {
+  const out = new Set();
+  const ttl = listDocId === 'settings_jobsSummary' ? JOB_DELETE_TTL_MS : RECENT_DELETE_TTL_MS;
+  const now = Date.now();
+  const memMap = _recentlyDeletedKeys.get(listDocId);
+  if (memMap) {
+    for (const [k, ts] of memMap.entries()) {
+      if (now - ts <= ttl) out.add(k);
+    }
+  }
+  const store = readPersistedDeletedStore();
+  const savedMap = store[listDocId];
+  if (savedMap && typeof savedMap === 'object') {
+    for (const [k, ts] of Object.entries(savedMap)) {
+      if (now - Number(ts) <= ttl) out.add(k);
+    }
+  }
+  return out;
+}
+
+export function getDeletedJobIds() {
+  return Array.from(getLocalDeletedKeysSet('settings_jobsSummary'));
+}
 
 function bumpListMutation(listDocId) {
   _listMutationSeq.set(listDocId, (_listMutationSeq.get(listDocId) || 0) + 1);
@@ -1439,26 +1621,48 @@ function markKeyDeleted(listDocId, keys) {
     _recentlyDeletedKeys.set(listDocId, map);
   }
   const now = Date.now();
-  for (const k of keys) {
-    if (k) map.set(k, now);
+  const store = readPersistedDeletedStore();
+  const savedMap = store[listDocId] && typeof store[listDocId] === 'object' ? { ...store[listDocId] } : {};
+  for (const rawKey of keys) {
+    const k = cleanJobId(rawKey);
+    if (!k) continue;
+    map.set(k, now);
+    savedMap[k] = now;
   }
+  // Keep persisted list compact (max 400 newest entries per list)
+  const entries = Object.entries(savedMap).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 400);
+  store[listDocId] = Object.fromEntries(entries);
+  writePersistedDeletedStore(store);
 }
 
 function unmarkKeyDeleted(listDocId, baseKey) {
+  const k = cleanJobId(baseKey);
+  if (!k) return;
   const map = _recentlyDeletedKeys.get(listDocId);
-  if (map && baseKey) map.delete(baseKey);
+  if (map) map.delete(k);
+  const store = readPersistedDeletedStore();
+  if (store[listDocId] && Object.prototype.hasOwnProperty.call(store[listDocId], k)) {
+    delete store[listDocId][k];
+    writePersistedDeletedStore(store);
+  }
 }
 
 function isKeyRecentlyDeleted(listDocId, baseKey) {
+  const k = cleanJobId(baseKey);
+  if (!listDocId || !k) return false;
+  const ttl = listDocId === 'settings_jobsSummary' ? JOB_DELETE_TTL_MS : RECENT_DELETE_TTL_MS;
+  const now = Date.now();
   const map = _recentlyDeletedKeys.get(listDocId);
-  if (!map || !baseKey) return false;
-  const ts = map.get(baseKey);
-  if (!ts) return false;
-  if (Date.now() - ts > RECENT_DELETE_TTL_MS) {
-    map.delete(baseKey);
-    return false;
+  if (map && map.has(k)) {
+    if (now - map.get(k) <= ttl) return true;
+    map.delete(k);
   }
-  return true;
+  const store = readPersistedDeletedStore();
+  const savedTs = store[listDocId]?.[k];
+  if (savedTs && now - Number(savedTs) <= ttl) {
+    return true;
+  }
+  return false;
 }
 
 function stripDocPrefix(val, prefix) {
@@ -1543,7 +1747,7 @@ async function deletePrefixedPostFromFirestore({ prefix, flagField, listDocId, c
   try {
     const db = await getClientDb();
     if (!db) throw new Error('Firestore is only available in browser');
-    const { doc, getDoc, getDocs, collection, query, where, writeBatch, runTransaction } = await import('firebase/firestore');
+    const { doc, getDoc, setDoc, getDocs, collection, query, where, writeBatch, runTransaction } = await import('firebase/firestore');
 
     // Immediately invalidate any in-flight mount-time sync before reading/deleting
     bumpListMutation(listDocId);
@@ -1634,49 +1838,76 @@ async function deletePrefixedPostFromFirestore({ prefix, flagField, listDocId, c
       );
     }
 
-    // 4. Atomic batch delete (1 RPC for up to 450 docs; throws real Firestore error on failure)
+    // 4. Atomic batch delete with retry (1 RPC for up to 450 docs; throws real Firestore error on failure)
     const refsToDelete = Array.from(docsToDeleteMap.values());
+    if (refsToDelete.length === 0) {
+      // Fallback: directly delete candidate prefixed refs even if initial getDoc missed or timed out
+      for (const docId of candidateDocIds) {
+        refsToDelete.push(doc(db, 'jobs', docId));
+      }
+    }
     for (let i = 0; i < refsToDelete.length; i += 450) {
-      const batch = writeBatch(db);
-      refsToDelete.slice(i, i + 450).forEach((r) => batch.delete(r));
-      await batch.commit();
+      const slice = refsToDelete.slice(i, i + 450);
+      await withFirestoreRetry(async () => {
+        const batch = writeBatch(db);
+        slice.forEach((r) => batch.delete(r));
+        await batch.commit();
+      }, 2, 700);
     }
 
-    // 5. Transactionally remove matching entry from master settings_* list doc
+    // 5. Transactionally remove matching entry from master settings_* list doc (with slow-network fallback)
     const listRef = doc(db, 'jobs', listDocId);
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(listRef);
-      if (!snap.exists()) return;
-      const d = snap.data();
-      if (!Array.isArray(d.items)) return;
-
-      const filtered = d.items.filter((p) => {
-        if (!p) return false;
-        const pKeys = [
-          normalizePrefixedBaseKey(p.id, prefix),
-          normalizePrefixedBaseKey(p.slug, prefix),
-          normalizePrefixedBaseKey(p.permalink, prefix),
-        ].filter(Boolean);
-        const pRawIds = [
-          String(p.id || '').trim().toLowerCase(),
-          stripDocPrefix(p.id, prefix).toLowerCase(),
-          String(p.slug || '').trim().toLowerCase(),
-          stripDocPrefix(p.slug, prefix).toLowerCase(),
-          String(p.permalink || '').trim().toLowerCase(),
-        ].filter(Boolean);
-        if (pKeys.some(k => baseKeys.has(k))) return false;
-        if (pRawIds.some(r => rawLowerSet.has(r))) return false;
-        return true;
-      });
-
-      if (filtered.length === d.items.length) return;
-      tx.set(listRef, sanitizeFirestoreData({
-        id: listDocId,
-        items: filtered,
-        updatedAt: new Date().toISOString(),
-        isSystemDoc: true
-      }), { merge: true });
+    const filterItems = (items) => (Array.isArray(items) ? items : []).filter((p) => {
+      if (!p) return false;
+      const pKeys = [
+        normalizePrefixedBaseKey(p.id, prefix),
+        normalizePrefixedBaseKey(p.slug, prefix),
+        normalizePrefixedBaseKey(p.permalink, prefix),
+      ].filter(Boolean);
+      const pRawIds = [
+        String(p.id || '').trim().toLowerCase(),
+        stripDocPrefix(p.id, prefix).toLowerCase(),
+        String(p.slug || '').trim().toLowerCase(),
+        stripDocPrefix(p.slug, prefix).toLowerCase(),
+        String(p.permalink || '').trim().toLowerCase(),
+      ].filter(Boolean);
+      if (pKeys.some(k => baseKeys.has(k))) return false;
+      if (pRawIds.some(r => rawLowerSet.has(r))) return false;
+      return true;
     });
+
+    try {
+      await withFirestoreRetry(() => runTransaction(db, async (tx) => {
+        const snap = await tx.get(listRef);
+        if (!snap.exists()) return;
+        const d = snap.data();
+        if (!Array.isArray(d.items)) return;
+        const filtered = filterItems(d.items);
+        if (filtered.length === d.items.length) return;
+        tx.set(listRef, sanitizeFirestoreData({
+          id: listDocId,
+          items: filtered,
+          updatedAt: new Date().toISOString(),
+          isSystemDoc: true
+        }), { merge: true });
+      }), 1, 700);
+    } catch (txErr) {
+      console.warn(`Transaction failed for ${listDocId} delete, using direct fallback:`, txErr);
+      try {
+        const snap = await getDoc(listRef);
+        if (snap.exists() && Array.isArray(snap.data()?.items)) {
+          const filtered = filterItems(snap.data().items);
+          await setDoc(listRef, sanitizeFirestoreData({
+            id: listDocId,
+            items: filtered,
+            updatedAt: new Date().toISOString(),
+            isSystemDoc: true
+          }), { merge: true });
+        }
+      } catch (fbErr) {
+        console.warn(`Direct fallback failed for ${listDocId} delete:`, fbErr);
+      }
+    }
 
     markKeyDeleted(listDocId, Array.from(baseKeys));
     bumpListMutation(listDocId);

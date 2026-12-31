@@ -9,6 +9,10 @@ import {
   publishJobToFirestore,
   deleteJobFromFirestore,
   subscribeToFirestoreJobs,
+  fetchFirestoreJobsOnce,
+  fetchFirestoreDraftsOnly,
+  getDeletedJobIds,
+  getPendingSavesCount,
   cleanJobId,
   subscribeToBreakingNews,
   saveBreakingNewsToFirestore,
@@ -18,6 +22,49 @@ import {
   clearLiveJobsBrowserCache,
   syncJobsSummaryDoc
 } from '../../firebase';
+
+const ADMIN_JOBS_CACHE_KEY = 'career_diary_admin_jobs_v1';
+const ADMIN_SYNC_TS_KEY = 'career_diary_admin_sync_ts';
+
+function toCompactAdminJob(job) {
+  if (!job || typeof job !== 'object') return null;
+  const { content, ...rest } = job;
+  // Keep small HTML content in cache if tiny; strip bulky content to keep all 400+ posts fast in localStorage
+  if (typeof content === 'string' && content.length > 0 && content.length <= 1500) {
+    return { ...rest, content };
+  }
+  return rest;
+}
+
+function readAdminJobsCache() {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(ADMIN_JOBS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(j => j && j.title) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeAdminJobsCache(list) {
+  if (typeof window === 'undefined' || !Array.isArray(list)) return;
+  try {
+    const compact = list.slice(0, 600).map(toCompactAdminJob).filter(Boolean);
+    localStorage.setItem(ADMIN_JOBS_CACHE_KEY, JSON.stringify(compact));
+    localStorage.setItem(ADMIN_SYNC_TS_KEY, String(Date.now()));
+  } catch {
+    try {
+      const ultraCompact = list.slice(0, 350).map(j => {
+        if (!j) return null;
+        const { content, ...rest } = j;
+        return rest;
+      }).filter(Boolean);
+      localStorage.setItem(ADMIN_JOBS_CACHE_KEY, JSON.stringify(ultraCompact));
+    } catch {}
+  }
+}
 
 const DEFAULT_CATEGORIES = [
   { id: '3', name: 'Latest Jobs', subtitle: 'Latest Job 2026 @Careerdiary', slug: '/latest-jobs', order: 1, seoTitle: 'Latest Jobs 2026', seoDescription: 'Latest Government Jobs, Notifications, Apply Online...' },
@@ -39,6 +86,12 @@ export default function AdminPage() {
   const [breakingNews, setBreakingNews] = useState([]);
   const [featuredCards, setFeaturedCards] = useState(null);
   const featuredCardsRef = useRef(null);
+  const staticJobsRef = useRef([]);
+  const deepSyncUnsubRef = useRef(null);
+  const [syncStatus, setSyncStatus] = useState('syncing'); // 'syncing' | 'synced' | 'offline' | 'error'
+  const [lastSyncedAt, setLastSyncedAt] = useState('');
+  const [syncError, setSyncError] = useState('');
+  const [pendingCount, setPendingCount] = useState(0);
 
   useEffect(() => {
     document.body.classList.add('admin-active');
@@ -126,6 +179,17 @@ export default function AdminPage() {
       return !isNaN(t) && t > 0 ? t : 0;
     };
 
+    const filterDeletedJobs = (list) => {
+      const deletedSet = new Set(getDeletedJobIds());
+      if (deletedSet.size === 0) return list || [];
+      return (list || []).filter((item) => {
+        if (!item) return false;
+        const sid = cleanJobId(item.id || item.slug || '');
+        const raw = String(item.id || '').trim().toLowerCase();
+        return !deletedSet.has(sid) && !deletedSet.has(raw);
+      });
+    };
+
     const getLocalDrafts = () => {
       try {
         const raw = localStorage.getItem('career_diary_admin_drafts');
@@ -141,61 +205,164 @@ export default function AdminPage() {
                 seen.set(sid, { ...item, id: sid || item.id, slug: sid || item.slug || item.id });
               }
             }
-            return Array.from(seen.values());
+            return filterDeletedJobs(Array.from(seen.values()));
           }
         }
       } catch (_) {}
       return [];
     };
 
+    // 1. INSTANT 0ms load from localStorage cache (works even on 20 KB/s or offline!)
+    const cachedJobs = filterDeletedJobs(readAdminJobsCache());
     const initialDrafts = getLocalDrafts();
+    try {
+      const savedSyncTs = Number(localStorage.getItem(ADMIN_SYNC_TS_KEY) || 0);
+      if (savedSyncTs > 0) {
+        setLastSyncedAt(new Date(savedSyncTs).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
+      }
+    } catch (_) {}
+    setPendingCount(getPendingSavesCount());
+
+    if (cachedJobs.length > 0 || initialDrafts.length > 0) {
+      setJobs(mergeAndSortJobs([...initialDrafts, ...cachedJobs], []));
+    }
 
     getInitialJobs().then(staticJobs => {
       if (!active) return;
-      setJobs(prev => mergeAndSortJobs([...initialDrafts, ...prev], staticJobs));
+      staticJobsRef.current = Array.isArray(staticJobs) ? staticJobs : [];
+      setJobs(prev => filterDeletedJobs(mergeAndSortJobs(prev, filterDeletedJobs(staticJobsRef.current))));
+    }).catch(() => {});
+
+    // 2. Fast lightweight sync (1 compact summary doc + Drafts only; avoids downloading 405 full HTML bodies!)
+    const runFastSync = async () => {
+      if (!active) return;
+      setPendingCount(getPendingSavesCount());
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+      setSyncStatus('syncing');
+      setSyncError('');
+      try {
+        await retryPendingSaves().catch(() => {});
+        const [summaryPosts, remoteDrafts, staticJobs] = await Promise.all([
+          fetchFirestoreJobsOnce(true),
+          fetchFirestoreDraftsOnly().catch(() => []),
+          staticJobsRef.current.length > 0 ? Promise.resolve(staticJobsRef.current) : getInitialJobs().catch(() => [])
+        ]);
+        if (!active) return;
+        staticJobsRef.current = Array.isArray(staticJobs) ? staticJobs : staticJobsRef.current;
+
+        const currentDrafts = getLocalDrafts();
+        const combinedPosts = [...(Array.isArray(remoteDrafts) ? remoteDrafts : []), ...(Array.isArray(summaryPosts) ? summaryPosts : [])];
+        const fsBySafeId = new Map();
+        combinedPosts.forEach((p) => {
+          const sid = cleanJobId(p?.id || p?.slug || p?.title || '');
+          if (sid) fsBySafeId.set(sid, p);
+        });
+
+        let draftsChanged = false;
+        const reconciledDrafts = currentDrafts.filter((draft) => {
+          const sid = cleanJobId(draft?.id || draft?.slug || draft?.title || '');
+          const fsMatch = sid ? fsBySafeId.get(sid) : null;
+          if (fsMatch && fsMatch.status !== 'Draft' && fsMatch.status !== 'draft') {
+            if (parseUpdatedTs(fsMatch) >= parseUpdatedTs(draft)) {
+              draftsChanged = true;
+              return false;
+            }
+          }
+          return true;
+        });
+        if (draftsChanged) {
+          try {
+            localStorage.setItem('career_diary_admin_drafts', JSON.stringify(reconciledDrafts));
+          } catch (_) {}
+        }
+
+        const safeStatic = filterDeletedJobs(staticJobsRef.current);
+        const safeIncoming = filterDeletedJobs([...reconciledDrafts, ...combinedPosts]);
+        setJobs(prev => {
+          const safePrev = filterDeletedJobs(prev);
+          const merged = filterDeletedJobs(mergeAndSortJobs([...safeIncoming, ...safePrev], safeStatic));
+          writeAdminJobsCache(merged);
+          return merged;
+        });
+        setPendingCount(getPendingSavesCount());
+        setLastSyncedAt(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
+        setSyncStatus('synced');
+      } catch (err) {
+        if (!active) return;
+        console.warn('Fast admin sync failed:', err);
+        setSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error');
+        setSyncError(err?.message || 'Slow network — showing cached data');
+      }
+    };
+
+    // Expose sync & deep-sync triggers cleanly via refs
+    window.__careerDiaryAdminFastSync = runFastSync;
+    window.__careerDiaryAdminDeepSync = () => new Promise((resolve) => {
+      if (!active) return resolve({ success: false });
+      setSyncStatus('syncing');
+      setSyncError('');
+      if (typeof deepSyncUnsubRef.current === 'function') {
+        deepSyncUnsubRef.current();
+        deepSyncUnsubRef.current = null;
+      }
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        if (typeof deepSyncUnsubRef.current === 'function') {
+          deepSyncUnsubRef.current();
+          deepSyncUnsubRef.current = null;
+        }
+        resolve(result);
+      };
+      const timeoutId = setTimeout(() => {
+        setSyncStatus('error');
+        setSyncError('Deep sync timed out on slow network — cached posts retained.');
+        finish({ success: false, timeout: true });
+      }, 40000);
+
+      deepSyncUnsubRef.current = subscribeToFirestoreJobs(
+        (firestorePosts) => {
+          if (!active) return finish({ success: false });
+          if (Array.isArray(firestorePosts) && firestorePosts.length > 0) {
+            const safeFs = filterDeletedJobs(firestorePosts);
+            const currentDrafts = getLocalDrafts();
+            const safeStatic = filterDeletedJobs(staticJobsRef.current);
+            const merged = filterDeletedJobs(mergeAndSortJobs([...currentDrafts, ...safeFs], safeStatic));
+            setJobs(merged);
+            writeAdminJobsCache(merged);
+            syncJobsSummaryDoc(safeFs, true).catch(() => {});
+            setPendingCount(getPendingSavesCount());
+            setLastSyncedAt(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
+            setSyncStatus('synced');
+            finish({ success: true, count: safeFs.length });
+          }
+        },
+        (err) => {
+          if (!active) return finish({ success: false });
+          setSyncStatus('error');
+          setSyncError(err?.message || 'Deep sync error');
+          finish({ success: false, error: err });
+        },
+        1200,
+        true
+      );
     });
 
-    const unsubscribe = subscribeToFirestoreJobs(
-      (firestorePosts) => {
-        if (Array.isArray(firestorePosts) && firestorePosts.length > 0) {
-          const currentDrafts = getLocalDrafts();
-          const fsBySafeId = new Map();
-          firestorePosts.forEach((p) => {
-            const sid = cleanJobId(p?.id || p?.slug || p?.title || '');
-            if (sid) fsBySafeId.set(sid, p);
-          });
+    runFastSync();
 
-          // Remove stale local drafts that Firestore confirms have already been published more recently
-          let draftsChanged = false;
-          const reconciledDrafts = currentDrafts.filter((draft) => {
-            const sid = cleanJobId(draft?.id || draft?.slug || draft?.title || '');
-            const fsMatch = sid ? fsBySafeId.get(sid) : null;
-            if (fsMatch && fsMatch.status !== 'Draft' && fsMatch.status !== 'draft') {
-              if (parseUpdatedTs(fsMatch) >= parseUpdatedTs(draft)) {
-                draftsChanged = true;
-                return false;
-              }
-            }
-            return true;
-          });
-          if (draftsChanged) {
-            try {
-              localStorage.setItem('career_diary_admin_drafts', JSON.stringify(reconciledDrafts));
-            } catch (_) {}
-          }
-
-          getInitialJobs().then(staticJobs => {
-            if (active) setJobs(() => mergeAndSortJobs([...reconciledDrafts, ...firestorePosts], staticJobs));
-          });
-
-          // Automatically bootstrap/heal the 1-read jobs/settings_jobsSummary doc
-          syncJobsSummaryDoc(firestorePosts).catch(() => {});
-        }
-      },
-      undefined,
-      1200, // Sufficient limit so Test Series (ts_*) documents do not push regular jobs out
-      true // includeDrafts = true for Admin Dashboard
-    );
+    const handleOnline = () => {
+      if (active) runFastSync();
+    };
+    const handleOffline = () => {
+      if (active) setSyncStatus('offline');
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
 
     const unsubNews = subscribeToBreakingNews((newsData) => {
       if (active && Array.isArray(newsData)) {
@@ -211,12 +378,11 @@ export default function AdminPage() {
       }
     });
 
-    // Retry any pending Firestore saves that failed due to quota errors
-    retryPendingSaves().catch(() => {});
-
     return () => {
       active = false;
-      if (typeof unsubscribe === 'function') unsubscribe();
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      if (typeof deepSyncUnsubRef.current === 'function') deepSyncUnsubRef.current();
       if (typeof unsubNews === 'function') unsubNews();
       if (typeof unsubFeatured === 'function') unsubFeatured();
     };
@@ -285,11 +451,14 @@ export default function AdminPage() {
 
     setJobs((prevJobs) => {
       const filtered = prevJobs.filter(j => !matchesTargetId(j));
-      return mergeAndSortJobs([sanitizedJob, ...filtered], []);
+      const next = mergeAndSortJobs([sanitizedJob, ...filtered], []);
+      writeAdminJobsCache(next);
+      return next;
     });
 
     try {
       const res = await publishJobToFirestore(sanitizedJob);
+      setPendingCount(getPendingSavesCount());
       if (!res?.success) {
         return {
           success: false,
@@ -351,14 +520,21 @@ export default function AdminPage() {
     }
   };
 
-  const handleDeleteJob = async (id) => {
+  const handleDeleteJob = async (id, jobMeta = null) => {
     const safeId = cleanJobId(id);
+    const metaSafeId = jobMeta?.slug ? cleanJobId(jobMeta.slug) : '';
     const isDeletedTarget = (item) => {
       if (!item) return false;
       const itemSafeId = cleanJobId(item.id || item.slug || '');
-      return item.id === id || item.id === safeId || (safeId && itemSafeId === safeId);
+      return (
+        item.id === id ||
+        item.id === safeId ||
+        (jobMeta?.slug && (item.id === jobMeta.slug || item.slug === jobMeta.slug)) ||
+        Boolean(safeId && itemSafeId === safeId) ||
+        Boolean(metaSafeId && itemSafeId === metaSafeId)
+      );
     };
-    const res = await deleteJobFromFirestore(safeId || id);
+    const res = await deleteJobFromFirestore(safeId || id, jobMeta);
     if (!res || res.success === false) {
       const err = (res && res.error) || new Error('Failed to delete post from Firestore');
       console.error('Firestore delete error:', err);
@@ -370,12 +546,17 @@ export default function AdminPage() {
       const filteredDrafts = (Array.isArray(storedDrafts) ? storedDrafts : []).filter(d => !isDeletedTarget(d));
       localStorage.setItem('career_diary_admin_drafts', JSON.stringify(filteredDrafts));
     } catch (_) {}
-    setJobs(prevJobs => prevJobs.filter(j => !isDeletedTarget(j)));
+    setJobs(prevJobs => {
+      const next = prevJobs.filter(j => !isDeletedTarget(j));
+      writeAdminJobsCache(next);
+      return next;
+    });
+    setPendingCount(getPendingSavesCount());
 
     if (Array.isArray(featuredCardsRef.current) && featuredCardsRef.current.length > 0) {
       const nextSlots = featuredCardsRef.current.map((s, idx) => {
         const sId = cleanJobId(s?.id || s?.slug || '');
-        if (sId && (sId === safeId || s?.id === id)) {
+        if (sId && (sId === safeId || s?.id === id || (metaSafeId && sId === metaSafeId))) {
           return { slotIndex: idx, id: '', title: '' };
         }
         return s;
@@ -386,6 +567,8 @@ export default function AdminPage() {
       }
     }
     clearLiveJobsBrowserCache();
+    setLastSyncedAt(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
+    setSyncStatus('synced');
     return { success: true };
   };
 
@@ -432,6 +615,12 @@ export default function AdminPage() {
       onSaveBreakingNews={handleSaveBreakingNews}
       featuredCards={featuredCards}
       onSaveFeaturedCards={handleSaveFeaturedCards}
+      syncStatus={syncStatus}
+      lastSyncedAt={lastSyncedAt}
+      syncError={syncError}
+      pendingCount={pendingCount}
+      onSyncNow={() => window.__careerDiaryAdminFastSync && window.__careerDiaryAdminFastSync()}
+      onDeepSync={() => window.__careerDiaryAdminDeepSync && window.__careerDiaryAdminDeepSync()}
     />
   );
 }

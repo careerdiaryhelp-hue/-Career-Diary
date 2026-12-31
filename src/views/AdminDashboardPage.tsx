@@ -52,6 +52,7 @@ import {
   syncCurrentAffairsSummaryFromDocs,
   syncPyqSummaryFromDocs,
   syncTestSeriesSummaryFromDocs,
+  fetchFirestoreJobById,
   clearLiveJobsBrowserCache,
   fetchExamFiltersOnce,
   saveExamFiltersToFirestore,
@@ -1293,7 +1294,13 @@ export default function AdminDashboardPage({
   featuredCards = null,
   onSaveFeaturedCards,
   onBack,
-  onLogout
+  onLogout,
+  syncStatus = 'synced',
+  lastSyncedAt = '',
+  syncError = '',
+  pendingCount = 0,
+  onSyncNow,
+  onDeepSync
 }: any = {}) {
   const [activeSection, setActiveSection] = useState('dashboard');
   const [searchTerm, setSearchTerm] = useState('');
@@ -1303,6 +1310,8 @@ export default function AdminDashboardPage({
   const [itemsPerPage, setItemsPerPage] = useState('20'); // '10' | '15' | '20' | '50' | '100' | '200' | '500' | 'all'
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [editingJobId, setEditingJobId] = useState(null);
+  const editingJobIdRef = useRef(null);
+  const [isSyncingAll, setIsSyncingAll] = useState(false);
   const [isSavingJob, setIsSavingJob] = useState(false);
   const isSavingJobRef = useRef(false);
   const [importUrl, setImportUrl] = useState('');
@@ -1409,15 +1418,17 @@ export default function AdminDashboardPage({
   useEffect(() => {
     let active = true;
     let unsubscribe = null;
+    try {
+      const cached = localStorage.getItem('careerdiary_ca');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) setCurrentAffairsList(parsed);
+      }
+    } catch (_) {}
     fetchCurrentAffairsOnce(true).then(initial => {
       if (active && Array.isArray(initial) && initial.length > 0) {
         setCurrentAffairsList(initial);
-      }
-    }).catch(() => {});
-
-    syncCurrentAffairsSummaryFromDocs().then(healed => {
-      if (active && Array.isArray(healed) && healed.length > 0) {
-        setCurrentAffairsList(healed);
+        try { localStorage.setItem('careerdiary_ca', JSON.stringify(initial)); } catch (_) {}
       }
     }).catch(() => {});
 
@@ -1425,6 +1436,7 @@ export default function AdminDashboardPage({
       unsubscribe = subscribeToCurrentAffairs((posts) => {
         if (active && Array.isArray(posts)) {
           setCurrentAffairsList(posts);
+          try { localStorage.setItem('careerdiary_ca', JSON.stringify(posts)); } catch (_) {}
         }
       });
     } catch (_) {}
@@ -1477,15 +1489,17 @@ export default function AdminDashboardPage({
   useEffect(() => {
     let active = true;
     let unsubscribe = null;
+    try {
+      const cached = localStorage.getItem('careerdiary_pyq');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) setPyqList(parsed);
+      }
+    } catch (_) {}
     fetchPyqOnce(true).then(initial => {
       if (active && Array.isArray(initial) && initial.length > 0) {
         setPyqList(initial);
-      }
-    }).catch(() => {});
-
-    syncPyqSummaryFromDocs().then(healed => {
-      if (active && Array.isArray(healed) && healed.length > 0) {
-        setPyqList(healed);
+        try { localStorage.setItem('careerdiary_pyq', JSON.stringify(initial)); } catch (_) {}
       }
     }).catch(() => {});
 
@@ -1493,6 +1507,7 @@ export default function AdminDashboardPage({
       unsubscribe = subscribeToPyq((posts) => {
         if (active && Array.isArray(posts)) {
           setPyqList(posts);
+          try { localStorage.setItem('careerdiary_pyq', JSON.stringify(posts)); } catch (_) {}
         }
       });
     } catch (_) {}
@@ -1544,15 +1559,17 @@ export default function AdminDashboardPage({
   useEffect(() => {
     let active = true;
     let unsubscribe = null;
+    try {
+      const cached = localStorage.getItem('careerdiary_test_series');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) setTestSeriesList(parsed);
+      }
+    } catch (_) {}
     fetchTestSeriesOnce(true).then(initial => {
       if (active && Array.isArray(initial) && initial.length > 0) {
         setTestSeriesList(initial);
-      }
-    }).catch(() => {});
-
-    syncTestSeriesSummaryFromDocs().then(healed => {
-      if (active && Array.isArray(healed) && healed.length > 0) {
-        setTestSeriesList(healed);
+        try { localStorage.setItem('careerdiary_test_series', JSON.stringify(initial)); } catch (_) {}
       }
     }).catch(() => {});
 
@@ -1560,6 +1577,7 @@ export default function AdminDashboardPage({
       unsubscribe = subscribeToTestSeries((posts) => {
         if (active && Array.isArray(posts)) {
           setTestSeriesList(posts);
+          try { localStorage.setItem('careerdiary_test_series', JSON.stringify(posts)); } catch (_) {}
         }
       });
     } catch (_) {}
@@ -1749,9 +1767,17 @@ export default function AdminDashboardPage({
 
   const handleExecuteDeleteConfirm = async () => {
     if (!deleteConfirmModal.onConfirm) return;
+    const slowTimer = setTimeout(() => {
+      setDeleteConfirmModal(prev =>
+        prev.isDeleting
+          ? { ...prev, warningText: 'धीमा नेटवर्क detected — डेटाबेस से सुरक्षित डिलीट हो रहा है, कृपया प्रतीक्षा करें...' }
+          : prev
+      );
+    }, 4000);
     try {
       setDeleteConfirmModal(prev => ({ ...prev, isDeleting: true, errorText: '' }));
       await deleteConfirmModal.onConfirm();
+      clearTimeout(slowTimer);
       setDeleteConfirmModal({
         isOpen: false,
         title: 'डिलीट करें?',
@@ -1762,6 +1788,7 @@ export default function AdminDashboardPage({
         isDeleting: false
       });
     } catch (err) {
+      clearTimeout(slowTimer);
       console.error('Delete action failed:', err);
       const errMsg = err?.code
         ? `${err.code}: ${err.message || String(err)}`
@@ -2132,6 +2159,7 @@ export default function AdminDashboardPage({
 
   const handleStartNewPost = () => {
     setEditingJobId(null);
+    editingJobIdRef.current = null;
     setForm({ ...EMPTY_FORM });
     setIsCustomBadge(false);
     if (visualEditorRef.current) {
@@ -2261,8 +2289,45 @@ export default function AdminDashboardPage({
   const handleEditJob = (job) => {
     if (!job) return;
     setEditingJobId(job.id);
+    editingJobIdRef.current = job.id;
 
-    const initialHtml = autoLinkSocialChannels(job.content && job.content.trim() ? job.content : buildDefaultJobHtml(job));
+    // If post came from fast summary cache (content stripped), hydrate full HTML from Firestore in background
+    const hasRealContent = Boolean(job.content && job.content.trim());
+    if (!hasRealContent && job.id) {
+      const targetId = cleanJobId(job.id || job.slug || '');
+      if (targetId) {
+        showToast('पोस्ट का पूरा डेटा लोड हो रहा है...', 'info');
+        fetchFirestoreJobById(targetId, 'jobs', true).then((fullDoc) => {
+          if (!fullDoc || editingJobIdRef.current !== job.id) return;
+          const hydratedHtml = autoLinkSocialChannels(
+            fullDoc.content && fullDoc.content.trim() ? fullDoc.content : buildDefaultJobHtml({ ...job, ...fullDoc })
+          );
+          const rawLinks = sanitizeMetaRecord(fullDoc.importantLinks || fullDoc.important_links || {});
+          const quick = extractQuickUrlsFromContent(hydratedHtml, rawLinks);
+          const merged = sanitizeMetaRecord({
+            ...rawLinks,
+            ...quick.links,
+            'Join Telegram Channel': rawLinks['Join Telegram Channel'] || CAREER_DIARY_TELEGRAM,
+            'Join WhatsApp Channel': rawLinks['Join WhatsApp Channel'] || CAREER_DIARY_WHATSAPP,
+          });
+          setForm(prev => ({
+            ...prev,
+            content: hydratedHtml,
+            description: fullDoc.description || fullDoc.uniqueDescription || prev.description,
+            seoTitle: fullDoc.seoTitle || prev.seoTitle,
+            seoKeywords: fullDoc.seoKeywords || prev.seoKeywords,
+            seoDescription: fullDoc.seoDescription || prev.seoDescription,
+            applyUrl: fullDoc.applyUrl || quick.applyUrl || prev.applyUrl,
+            notificationUrl: fullDoc.notificationUrl || quick.notificationUrl || prev.notificationUrl,
+            officialUrl: fullDoc.officialUrl || quick.officialUrl || prev.officialUrl,
+            importantLinks: Object.keys(merged).length > 0 ? merged : prev.importantLinks,
+            importantDates: fullDoc.importantDates || prev.importantDates,
+          }));
+        }).catch(() => {});
+      }
+    }
+
+    const initialHtml = autoLinkSocialChannels(hasRealContent ? job.content : buildDefaultJobHtml(job));
 
     const rawJobLinks = sanitizeMetaRecord(job.importantLinks || job.important_links || {});
     const quickUrls = extractQuickUrlsFromContent(initialHtml, rawJobLinks);
@@ -2605,7 +2670,7 @@ export default function AdminDashboardPage({
       sorted.slice(1).forEach(dupe => {
         if (!dupe?.id) return;
         if (dupe.id === keepId || (keepSafeId && cleanJobId(dupe.id) === keepSafeId)) return;
-        onDeleteJob(dupe.id);
+        onDeleteJob(dupe.id, dupe);
         deletedCount++;
       });
     });
@@ -10498,6 +10563,152 @@ export default function AdminDashboardPage({
 
     return (
       <div style={{ maxWidth: '1400px', margin: '0 auto' }}>
+        {/* Admin Sync Status & Fast Reload Bar (for slow mobile networks) */}
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '10px',
+          background: '#ffffff',
+          border: '1px solid #e2e8f0',
+          borderRadius: '12px',
+          padding: '10px 14px',
+          marginBottom: '16px',
+          boxShadow: '0 1px 2px rgba(0,0,0,0.04)'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '0.82rem', fontWeight: 700 }}>
+            <span style={{
+              width: '10px',
+              height: '10px',
+              borderRadius: '50%',
+              display: 'inline-block',
+              background:
+                syncStatus === 'syncing' || isSyncingAll
+                  ? '#f59e0b'
+                  : syncStatus === 'offline'
+                    ? '#ea580c'
+                    : syncStatus === 'error'
+                      ? '#dc2626'
+                      : '#16a34a'
+            }} />
+            <span style={{ color: '#0f172a' }}>
+              {syncStatus === 'syncing' || isSyncingAll
+                ? 'Syncing with Firestore...'
+                : syncStatus === 'offline'
+                  ? 'Offline — Showing Cached Posts'
+                  : syncStatus === 'error'
+                    ? 'Slow Network — Cached Data Active'
+                    : `Admin Synchronized${lastSyncedAt ? ` • ${lastSyncedAt}` : ''}`}
+            </span>
+            {pendingCount > 0 && (
+              <span style={{ background: '#fff7ed', color: '#c2410c', border: '1px solid #fdba74', padding: '2px 8px', borderRadius: '999px', fontSize: '0.73rem' }}>
+                ⏳ {pendingCount} pending save{pendingCount > 1 ? 's' : ''}
+              </span>
+            )}
+            {syncError && syncStatus === 'error' && (
+              <span style={{ color: '#b91c1c', fontSize: '0.74rem', fontWeight: 600 }}>({syncError})</span>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              disabled={syncStatus === 'syncing' || isSyncingAll}
+              onClick={async () => {
+                setIsSyncingAll(true);
+                try {
+                  await Promise.all([
+                    onSyncNow ? onSyncNow() : Promise.resolve(),
+                    fetchCurrentAffairsOnce(true).then(d => {
+                      if (Array.isArray(d)) {
+                        setCurrentAffairsList(d);
+                        try { localStorage.setItem('careerdiary_ca', JSON.stringify(d)); } catch (_) {}
+                      }
+                    }).catch(() => {}),
+                    fetchPyqOnce(true).then(d => {
+                      if (Array.isArray(d)) {
+                        setPyqList(d);
+                        try { localStorage.setItem('careerdiary_pyq', JSON.stringify(d)); } catch (_) {}
+                      }
+                    }).catch(() => {}),
+                    fetchTestSeriesOnce(true).then(d => {
+                      if (Array.isArray(d)) {
+                        setTestSeriesList(d);
+                        try { localStorage.setItem('careerdiary_test_series', JSON.stringify(d)); } catch (_) {}
+                      }
+                    }).catch(() => {}),
+                    fetchExamFiltersOnce(true).then(d => {
+                      const clean = parseExamFilterList(d);
+                      if (clean.length > 0) setExamFilters(clean);
+                    }).catch(() => {}),
+                  ]);
+                  showToast('✅ Admin synchronized!', 'success');
+                } finally {
+                  setIsSyncingAll(false);
+                }
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '6px 12px',
+                borderRadius: '8px',
+                border: '1px solid #bfdbfe',
+                background: '#eff6ff',
+                color: '#1d4ed8',
+                fontSize: '0.78rem',
+                fontWeight: 700,
+                cursor: syncStatus === 'syncing' || isSyncingAll ? 'not-allowed' : 'pointer'
+              }}
+            >
+              <RotateCw size={13} />
+              <span>{syncStatus === 'syncing' || isSyncingAll ? 'Syncing...' : 'Sync Now'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={syncStatus === 'syncing' || isSyncingAll}
+              title="Rebuild summaries from full Firestore collection (uses more data)"
+              onClick={async () => {
+                setIsSyncingAll(true);
+                showToast('Deep sync started (full database check)...', 'info');
+                try {
+                  const res = onDeepSync ? await onDeepSync() : { success: true };
+                  await Promise.all([
+                    syncCurrentAffairsSummaryFromDocs().then(h => Array.isArray(h) && setCurrentAffairsList(h)).catch(() => {}),
+                    syncPyqSummaryFromDocs().then(h => Array.isArray(h) && setPyqList(h)).catch(() => {}),
+                    syncTestSeriesSummaryFromDocs().then(h => Array.isArray(h) && setTestSeriesList(h)).catch(() => {}),
+                  ]);
+                  if (res && res.success) {
+                    showToast('✅ Deep Sync complete!', 'success');
+                  } else {
+                    showToast('Deep sync partial — network slow, cached posts safe.', 'info');
+                  }
+                } finally {
+                  setIsSyncingAll(false);
+                }
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '6px 10px',
+                borderRadius: '8px',
+                border: '1px solid #cbd5e1',
+                background: '#f8fafc',
+                color: '#334155',
+                fontSize: '0.76rem',
+                fontWeight: 600,
+                cursor: syncStatus === 'syncing' || isSyncingAll ? 'not-allowed' : 'pointer'
+              }}
+            >
+              <Zap size={13} />
+              <span>Deep Sync</span>
+            </button>
+          </div>
+        </div>
+
         {/* Metric Cards (Matching Screenshot 1 & 2) */}
         <div style={{
           display: 'grid',
@@ -10841,7 +11052,7 @@ export default function AdminDashboardPage({
                                 itemName: job.title,
                                 warningText: 'यह पोस्ट वेबसाइट और डेटाबेस से हमेशा के लिए हटा दी जाएगी। यह क्रिया पूर्ववत नहीं की जा सकती।',
                                 onConfirm: async () => {
-                                  await onDeleteJob(job.id);
+                                  await onDeleteJob(job.id, job);
                                   showToast('Post deleted', 'success');
                                 }
                               });
@@ -14671,7 +14882,7 @@ export default function AdminDashboardPage({
                                 itemName: job.title,
                                 warningText: 'यह पोस्ट वेबसाइट और डेटाबेस से पूरी तरह हटा दी जाएगी। यह क्रिया पूर्ववत नहीं की जा सकती।',
                                 onConfirm: async () => {
-                                  await onDeleteJob(job.id);
+                                  await onDeleteJob(job.id, job);
                                   showToast('Post deleted', 'success');
                                 }
                               });
