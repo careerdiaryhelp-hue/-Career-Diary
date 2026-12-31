@@ -141,17 +141,27 @@ export default function AdminPage() {
       observer.observe(document.body, { childList: true, subtree: true });
     }
 
-    // Check admin authentication
-    const searchParams = new URLSearchParams(window.location.search);
-    const hasAdminParam = searchParams.get('admin') === 'true' || searchParams.get('admin') === 'secret';
-    const isSavedAdmin = localStorage.getItem('career_diary_admin') === 'true';
-
-    if (hasAdminParam || isSavedAdmin) {
-      setIsAdmin(true);
-    }
-    setIsLoaded(true);
+    // Verify server-side HttpOnly session cookie (no URL bypass or client-only auth)
+    let authActive = true;
+    fetch('/api/admin-auth', { credentials: 'same-origin', cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : { authenticated: false }))
+      .then((data) => {
+        if (!authActive) return;
+        const ok = Boolean(data?.authenticated);
+        setIsAdmin(ok);
+        if (!ok) {
+          try { localStorage.removeItem('career_diary_admin'); } catch (_) {}
+        }
+        setIsLoaded(true);
+      })
+      .catch(() => {
+        if (!authActive) return;
+        setIsAdmin(false);
+        setIsLoaded(true);
+      });
 
     return () => {
+      authActive = false;
       clearInterval(interval);
       if (observer) observer.disconnect();
       document.body.classList.remove('admin-active');
@@ -159,6 +169,7 @@ export default function AdminPage() {
   }, []);
 
   useEffect(() => {
+    if (!isAdmin) return;
 
     // Read stored categories & news
     try {
@@ -386,16 +397,22 @@ export default function AdminPage() {
       if (typeof unsubNews === 'function') unsubNews();
       if (typeof unsubFeatured === 'function') unsubFeatured();
     };
-  }, []);
+  }, [isAdmin]);
 
   const handleLoginSuccess = () => {
     setIsAdmin(true);
-    localStorage.setItem('career_diary_admin', 'true');
+    try { localStorage.setItem('career_diary_admin', 'true'); } catch (_) {}
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/admin-auth', { method: 'DELETE', credentials: 'same-origin' });
+    } catch (_) {}
     setIsAdmin(false);
-    localStorage.setItem('career_diary_admin', 'false');
+    try {
+      localStorage.removeItem('career_diary_admin');
+      sessionStorage.removeItem('career_diary_admin');
+    } catch (_) {}
     window.location.href = '/';
   };
 

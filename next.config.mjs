@@ -33,7 +33,16 @@ const nextConfig = {
     ];
   },
   async headers() {
-    return [];
+    const adminHeaders = [
+      { key: 'X-Robots-Tag', value: 'noindex, nofollow, noarchive, nosnippet' },
+      { key: 'X-Frame-Options', value: 'DENY' },
+      { key: 'Referrer-Policy', value: 'no-referrer' },
+      { key: 'Cache-Control', value: 'no-store, max-age=0' },
+    ];
+    return [
+      { source: '/admin', headers: adminHeaders },
+      { source: '/admin/:path*', headers: adminHeaders },
+    ];
   },
 };
 

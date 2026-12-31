@@ -8,21 +8,32 @@ export default function AdminLoginPage({ onLoginSuccess, onLogin, onCancel }) {
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
-    setTimeout(() => {
-      if (passcode === 'Careerdiary@2210') {
+    setError('');
+    try {
+      const res = await fetch('/api/admin-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ passcode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.authenticated) {
         setError('');
         const successFn = onLoginSuccess || onLogin;
         if (typeof successFn === 'function') {
           successFn();
         }
       } else {
-        setError('Invalid Admin Passcode! Please try again.');
+        setError(data?.error || 'Invalid Admin Passcode! Please try again.');
         setLoading(false);
       }
-    }, 600);
+    } catch {
+      setError('Network error. Please check your connection and try again.');
+      setLoading(false);
+    }
   };
 
   return (

@@ -5,20 +5,36 @@ import { X, Lock, Key, ShieldCheck } from 'lucide-react';
 export default function AdminLoginModal({ isOpen = true, onClose, onLoginSuccess, onSuccess }: any = {}) {
   const [passcode, setPasscode] = useState('');
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    // Admin passcode: Careerdiary12345
-    if (passcode === 'Careerdiary@2210') {
-      setError('');
-      if (typeof onLoginSuccess === 'function') onLoginSuccess();
-      if (typeof onSuccess === 'function') onSuccess();
-      setPasscode('');
-      if (typeof onClose === 'function') onClose();
-    } else {
-      setError('Invalid Admin Passcode!');
+    setLoading(true);
+    setError('');
+    try {
+      const res = await fetch('/api/admin-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ passcode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.authenticated) {
+        setError('');
+        if (typeof onLoginSuccess === 'function') onLoginSuccess();
+        if (typeof onSuccess === 'function') onSuccess();
+        setPasscode('');
+        setLoading(false);
+        if (typeof onClose === 'function') onClose();
+      } else {
+        setError(data?.error || 'Invalid Admin Passcode!');
+        setLoading(false);
+      }
+    } catch {
+      setError('Network error. Please try again.');
+      setLoading(false);
     }
   };
 
@@ -59,8 +75,8 @@ export default function AdminLoginModal({ isOpen = true, onClose, onLoginSuccess
           </div>
 
           <div style={{ display: 'flex', gap: '10px', marginTop: '20px' }}>
-            <button type="submit" className="btn btn-primary btn-block">
-              <Lock className="w-4 h-4 inline mr-1" /> Unlock Admin Mode
+            <button type="submit" className="btn btn-primary btn-block" disabled={loading}>
+              <Lock className="w-4 h-4 inline mr-1" /> {loading ? 'Verifying...' : 'Unlock Admin Mode'}
             </button>
             <button type="button" className="btn btn-outline" onClick={onClose}>
               Cancel
