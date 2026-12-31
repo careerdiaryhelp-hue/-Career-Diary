@@ -1685,18 +1685,22 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     </p>
 
                     {/* Metadata Grid */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', background: '#f8fafc', padding: '12px', borderRadius: '10px', border: '1px solid #f1f5f9', marginBottom: '16px', textAlign: 'center' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', background: '#f8fafc', padding: '12px', borderRadius: '10px', border: '1px solid #f1f5f9', marginBottom: '16px', textAlign: 'center' }}>
                       <div>
-                        <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 500 }}>Questions</div>
-                        <div style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a' }}>{set.total_questions}</div>
+                        <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 500 }}>Questions</div>
+                        <div style={{ fontSize: '0.96rem', fontWeight: 700, color: '#0f172a' }}>{set.total_questions}</div>
                       </div>
                       <div>
-                        <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 500 }}>Time</div>
-                        <div style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a' }}>{set.durationMinutes}m</div>
+                        <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 500 }}>Time</div>
+                        <div style={{ fontSize: '0.96rem', fontWeight: 700, color: '#0f172a' }}>{set.durationMinutes}m</div>
                       </div>
                       <div>
-                        <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 500 }}>Total Marks</div>
-                        <div style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a' }}>{set.totalMarks}</div>
+                        <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 500 }}>Marking</div>
+                        <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#059669' }}>+{formatQuizMark(set.marksPerQuestion)} / -{formatQuizMark(set.negativeMarks)}</div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 500 }}>Total Marks</div>
+                        <div style={{ fontSize: '0.96rem', fontWeight: 700, color: '#0f172a' }}>{set.totalMarks}</div>
                       </div>
                     </div>
 

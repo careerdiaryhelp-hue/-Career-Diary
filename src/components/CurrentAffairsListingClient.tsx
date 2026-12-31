@@ -6,6 +6,7 @@ import Navbar from './Navbar';
 import Footer from './Footer';
 import { DisplayAd, SidebarAd, InFeedAd } from './AdSenseBanner';
 import { fetchCurrentAffairsOnce, fetchExamFiltersOnce, cleanJobId } from '../firebase';
+import { formatQuizMark, resolveQuizPattern } from '../utils/quizPattern';
 import ExamFilterBar from './ExamFilterBar';
 import {
   DEFAULT_EXAM_FILTERS,
@@ -34,6 +35,16 @@ interface CurrentAffairsPost {
   views?: number;
   tags?: string[];
   content?: string;
+  questions?: any[];
+  totalQuestions?: number;
+  durationMinutes?: number;
+  marksPerQuestion?: number;
+  negativeMarks?: number;
+  optionCount?: number;
+  requireFifthOptionForSkip?: boolean;
+  unattemptedOption?: string;
+  unattemptedOptionLabel?: string;
+  unattemptedNegativeMarks?: number;
   updatedAt?: string;
 }
 
@@ -283,13 +294,40 @@ export default function CurrentAffairsListingClient({ initialPosts = [] }: { ini
               <div style={{ background: '#ffffff', borderRadius: '12px', padding: '40px 20px', textAlign: 'center', border: '1px solid #e2e8f0', color: '#64748b' }}>
                 <HelpCircle size={40} style={{ margin: '0 auto 12px', color: '#94a3b8' }} />
                 <h3 style={{ margin: '0 0 6px', color: '#0f172a' }}>No Current Affairs found</h3>
-                <p style={{ margin: 0, fontSize: '0.9rem' }}>Try searching with a different date, keyword, or filter.</p>
+                <p style={{ margin: '0 0 14px', fontSize: '0.9rem' }}>Try searching with a different date, keyword, or filter.</p>
+                {(selectedExam !== 'ALL' || selectedCategory !== 'ALL' || searchQuery.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedExam('ALL');
+                      setSelectedCategory('ALL');
+                      setSearchQuery('');
+                    }}
+                    style={{
+                      padding: '8px 18px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      background: '#2563eb',
+                      color: '#ffffff',
+                      fontWeight: 700,
+                      fontSize: '0.86rem',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Reset Filters
+                  </button>
+                )}
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 {filteredPosts.map((post, idx) => {
                   const slug = post.slug || post.id;
                   const postUrl = `/current-affairs/${slug}`;
+                  const totalQ = post.totalQuestions || (Array.isArray(post.questions) && post.questions.length > 0 ? post.questions.length : 0);
+                  const duration = post.durationMinutes || 30;
+                  const postMarks = post.marksPerQuestion !== undefined && post.marksPerQuestion !== null ? Number(post.marksPerQuestion) : 1;
+                  const postNeg = post.negativeMarks !== undefined && post.negativeMarks !== null ? Math.abs(Number(post.negativeMarks)) : 0.25;
+                  const postPattern = resolveQuizPattern({ ...post, negativeMarks: postNeg }, post.questions);
 
                   return (
                     <React.Fragment key={post.id || slug}>
@@ -364,9 +402,59 @@ export default function CurrentAffairsListingClient({ initialPosts = [] }: { ini
 
                         {/* Short Excerpt */}
                         {post.description && (
-                          <p style={{ margin: '0 0 16px 0', color: '#475569', fontSize: '0.92rem', lineHeight: 1.6 }}>
+                          <p style={{ margin: '0 0 12px 0', color: '#475569', fontSize: '0.92rem', lineHeight: 1.6 }}>
                             {post.description}
                           </p>
+                        )}
+
+                        {/* Quiz Pattern Metadata Row (matches PYQ & Test Series) */}
+                        {(totalQ > 0 || postPattern.hasFifthOption) && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '0.8rem', color: '#64748b', flexWrap: 'wrap', marginBottom: '12px' }}>
+                            {totalQ > 0 && (
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <HelpCircle size={13} color="#2563eb" />
+                                <strong>{totalQ}</strong> MCQs
+                              </span>
+                            )}
+                            {totalQ > 0 && (
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <Clock size={13} color="#0284c7" />
+                                <strong>{duration}</strong> Mins
+                              </span>
+                            )}
+                            {totalQ > 0 && (
+                              <span>+{formatQuizMark(postMarks)} / -{formatQuizMark(postNeg)}</span>
+                            )}
+                            {postPattern.requireFifthOptionForSkip ? (
+                              <span
+                                style={{
+                                  background: '#fff7ed',
+                                  color: '#c2410c',
+                                  border: '1px solid #fdba74',
+                                  fontSize: '0.72rem',
+                                  fontWeight: 800,
+                                  padding: '2px 8px',
+                                  borderRadius: '6px'
+                                }}
+                              >
+                                5 Options ({postPattern.unattemptedOption} = Not Attempted • Blank: -{formatQuizMark(postPattern.unattemptedNegativeMarks)})
+                              </span>
+                            ) : postPattern.hasFifthOption ? (
+                              <span
+                                style={{
+                                  background: '#eff6ff',
+                                  color: '#1d4ed8',
+                                  border: '1px solid #bfdbfe',
+                                  fontSize: '0.72rem',
+                                  fontWeight: 700,
+                                  padding: '2px 8px',
+                                  borderRadius: '6px'
+                                }}
+                              >
+                                5 Options (A–E)
+                              </span>
+                            ) : null}
+                          </div>
                         )}
 
                         {/* Tags & Action Button */}

@@ -60,8 +60,11 @@ import {
 import {
   DEFAULT_EXAM_FILTERS,
   normalizeExamName,
-  parseExamFilterList
+  parseExamFilterList,
+  buildExamFilterOptions,
+  matchesExamFilter
 } from '../utils/examFilters';
+import ExamFilterBar from '../components/ExamFilterBar';
 import { extractQuestionsFromContent } from '../data/questionExtractor';
 import { parseQuizJson, parseQuizZip, attachImagesToQuestions, optimizeQuizQuestionsImages } from '../utils/quizParser';
 import {
@@ -1373,6 +1376,7 @@ export default function AdminDashboardPage({
   const [showCaForm, setShowCaForm] = useState(false);
   const [editingCaId, setEditingCaId] = useState(null);
   const [caSearch, setCaSearch] = useState('');
+  const [caExamFilter, setCaExamFilter] = useState('ALL');
   const [caAlert, setCaAlert] = useState(null);
   const [caJsonFileStats, setCaJsonFileStats] = useState(null);
   const [showCaJsonPreviewModal, setShowCaJsonPreviewModal] = useState(false);
@@ -1438,6 +1442,7 @@ export default function AdminDashboardPage({
   const [showPyqForm, setShowPyqForm] = useState(false);
   const [editingPyqId, setEditingPyqId] = useState(null);
   const [pyqSearch, setPyqSearch] = useState('');
+  const [pyqExamFilter, setPyqExamFilter] = useState('ALL');
   const [pyqAlert, setPyqAlert] = useState(null);
   const [pyqJsonFileStats, setPyqJsonFileStats] = useState(null);
   const [showPyqJsonPreviewModal, setShowPyqJsonPreviewModal] = useState(false);
@@ -1505,6 +1510,7 @@ export default function AdminDashboardPage({
   const [showTsForm, setShowTsForm] = useState(false);
   const [editingTsId, setEditingTsId] = useState(null);
   const [tsSearch, setTsSearch] = useState('');
+  const [tsExamFilter, setTsExamFilter] = useState('ALL');
   const [tsAlert, setTsAlert] = useState(null);
   const [tsJsonFileStats, setTsJsonFileStats] = useState(null);
   const [showTsJsonPreviewModal, setShowTsJsonPreviewModal] = useState(false);
@@ -6627,11 +6633,15 @@ export default function AdminDashboardPage({
   };
 
   const renderCurrentAffairs = () => {
+    const caExamOptions = buildExamFilterOptions(examFilters, currentAffairsList);
     const filteredCa = currentAffairsList.filter(item => {
+      if (!matchesExamFilter(item, caExamFilter)) return false;
       if (!caSearch.trim()) return true;
       const s = caSearch.toLowerCase();
       return (
         (item.title && item.title.toLowerCase().includes(s)) ||
+        (item.exam && item.exam.toLowerCase().includes(s)) ||
+        (item.description && item.description.toLowerCase().includes(s)) ||
         (item.date && item.date.toLowerCase().includes(s)) ||
         (item.category && item.category.toLowerCase().includes(s))
       );
@@ -7333,36 +7343,28 @@ export default function AdminDashboardPage({
             padding: isMobile ? '16px' : '24px'
           }}
         >
-          {/* Top Row: Search and Count */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '14px' }}>
+          {/* Top Row: Count */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a' }}>
-                Published Current Affairs & Quiz Sets
+                Published Current Affairs &amp; Quiz Sets
               </span>
               <span style={{ background: '#eff6ff', color: '#1d4ed8', fontWeight: 700, fontSize: '0.8rem', padding: '3px 10px', borderRadius: '14px' }}>
                 {filteredCa.length} Sets
               </span>
             </div>
-
-            <div style={{ position: 'relative', minWidth: '260px' }}>
-              <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-              <input
-                type="text"
-                value={caSearch}
-                onChange={(e) => setCaSearch(e.target.value)}
-                placeholder="Search quiz / current affairs sets..."
-                style={{
-                  width: '100%',
-                  padding: '8px 12px 8px 36px',
-                  borderRadius: '8px',
-                  border: '1px solid #cbd5e1',
-                  fontSize: '0.88rem',
-                  outline: 'none',
-                  boxSizing: 'border-box'
-                }}
-              />
-            </div>
           </div>
+
+          <ExamFilterBar
+            searchQuery={caSearch}
+            onSearchChange={setCaSearch}
+            searchPlaceholder="Search quiz / current affairs by exam, topic, date, or title..."
+            exams={caExamOptions}
+            selectedExam={caExamFilter}
+            onSelectExam={setCaExamFilter}
+            accentColor="#2563eb"
+            label="EXAM:"
+          />
 
           {filteredCa.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '40px 20px', color: '#64748b' }}>
@@ -7986,7 +7988,9 @@ export default function AdminDashboardPage({
   };
 
   const renderPyqManagement = () => {
+    const pyqExamOptions = buildExamFilterOptions(examFilters, pyqList);
     const filteredPyq = pyqList.filter(item => {
+      if (!matchesExamFilter(item, pyqExamFilter)) return false;
       if (!pyqSearch.trim()) return true;
       const s = pyqSearch.toLowerCase();
       return (
@@ -8711,8 +8715,8 @@ export default function AdminDashboardPage({
             padding: isMobile ? '16px' : '24px'
           }}
         >
-          {/* Top Row: Search and Count */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '14px' }}>
+          {/* Top Row: Count */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a' }}>
                 Published PYQ Papers
@@ -8721,25 +8725,18 @@ export default function AdminDashboardPage({
                 {filteredPyq.length} Papers
               </span>
             </div>
-
-            <div style={{ position: 'relative', minWidth: '260px' }}>
-              <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-              <input
-                type="text"
-                value={pyqSearch}
-                onChange={(e) => setPyqSearch(e.target.value)}
-                placeholder="Search PYQ papers by exam, year, title..."
-                style={{
-                  width: '100%',
-                  padding: '9px 12px 9px 36px',
-                  borderRadius: '8px',
-                  border: '1px solid #cbd5e1',
-                  fontSize: '0.88rem',
-                  boxSizing: 'border-box'
-                }}
-              />
-            </div>
           </div>
+
+          <ExamFilterBar
+            searchQuery={pyqSearch}
+            onSearchChange={setPyqSearch}
+            searchPlaceholder="Search PYQ papers by exam, year, shift, or title..."
+            exams={pyqExamOptions}
+            selectedExam={pyqExamFilter}
+            onSelectExam={setPyqExamFilter}
+            accentColor="#059669"
+            label="EXAM:"
+          />
 
           {/* Table */}
           {filteredPyq.length === 0 ? (
@@ -9385,7 +9382,9 @@ export default function AdminDashboardPage({
   };
 
   const renderTestSeriesManagement = () => {
+    const tsExamOptions = buildExamFilterOptions(examFilters, testSeriesList);
     const filteredTs = testSeriesList.filter(item => {
+      if (!matchesExamFilter(item, tsExamFilter)) return false;
       if (!tsSearch.trim()) return true;
       const s = tsSearch.toLowerCase();
       return (
@@ -10111,8 +10110,8 @@ export default function AdminDashboardPage({
             padding: isMobile ? '16px' : '24px'
           }}
         >
-          {/* Top Row: Search and Count */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '14px' }}>
+          {/* Top Row: Count */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a' }}>
                 Published Mock Test Sets
@@ -10121,25 +10120,18 @@ export default function AdminDashboardPage({
                 {filteredTs.length} Sets
               </span>
             </div>
-
-            <div style={{ position: 'relative', minWidth: '260px' }}>
-              <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-              <input
-                type="text"
-                value={tsSearch}
-                onChange={(e) => setTsSearch(e.target.value)}
-                placeholder="Search mock tests by exam, set, title..."
-                style={{
-                  width: '100%',
-                  padding: '9px 12px 9px 36px',
-                  borderRadius: '8px',
-                  border: '1px solid #cbd5e1',
-                  fontSize: '0.88rem',
-                  boxSizing: 'border-box'
-                }}
-              />
-            </div>
           </div>
+
+          <ExamFilterBar
+            searchQuery={tsSearch}
+            onSearchChange={setTsSearch}
+            searchPlaceholder="Search mock tests by exam, set, or title..."
+            exams={tsExamOptions}
+            selectedExam={tsExamFilter}
+            onSelectExam={setTsExamFilter}
+            accentColor="#c2185b"
+            label="EXAM:"
+          />
 
           {/* Table */}
           {filteredTs.length === 0 ? (
