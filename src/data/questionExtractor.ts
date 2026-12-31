@@ -77,8 +77,8 @@ export function extractImageFromHtml(html: string): string {
 function isOptionLine(line: string): boolean {
   if (!line) return false;
   // If line contains a matching delimiter (e.g. "A. item — 1. target" or "A. item : target"), it's a matching list item
-  if (/^[A-D]\.?[ \t]+[^\n—–\-:]+[—–\-:][ \t]*/i.test(line)) return false;
-  return /^\(?([A-D])\)[\.\:\-\s]+/i.test(line) || /^[A-D][\.\:\)][ \t]+/i.test(line);
+  if (/^[A-E]\.?[ \t]+[^\n—–\-:]+[—–\-:][ \t]*/i.test(line)) return false;
+  return /^\(?([A-E])\)[\.\:\-\s]+/i.test(line) || /^[A-E][\.\:\)][ \t]+/i.test(line);
 }
 
 /**
@@ -89,8 +89,8 @@ export function cleanOptionText(val: any): string {
   const optImg = extractImageFromHtml(s);
   if (optImg && !s.replace(/<img[^>]*>/gi, '').trim()) return optImg;
   return cleanHtmlText(s)
-    .replace(/^\([A-Da-dक-घ]\)[\.\:\-]?\s*/, '')
-    .replace(/^[A-Da-dक-घ][\)\.\:\-]+\s*/, '')
+    .replace(/^\([A-Ea-eक-ङ]\)[\.\:\-]?\s*/, '')
+    .replace(/^[A-Ea-eक-ङ][\)\.\:\-]+\s*/, '')
     .trim();
 }
 
@@ -140,32 +140,39 @@ export function extractQuestionsFromContent(content: string): CAQuestion[] {
           if (Array.isArray(rawOpts)) {
             rawOpts.forEach((opt: any, oIdx: number) => {
               if (typeof opt === 'string') {
-                const l = ['A', 'B', 'C', 'D'][oIdx] || String(oIdx + 1);
-                opts[l] = cleanOptionText(opt);
+                const l = ['A', 'B', 'C', 'D', 'E'][oIdx] || String(oIdx + 1);
+                const val = cleanOptionText(opt);
+                if (oIdx < 4 || val) opts[l] = val;
               } else if (opt && typeof opt === 'object') {
-                const l = String(opt.label || opt.key || opt.opt || ['A', 'B', 'C', 'D'][oIdx] || 'A').trim().toUpperCase();
-                opts[l] = String(opt.text ?? opt.value ?? opt.option ?? '').trim();
+                const rawL = String(opt.label || opt.key || opt.opt || ['A', 'B', 'C', 'D', 'E'][oIdx] || 'A').trim().toUpperCase();
+                const lMatch = rawL.match(/^\(?([A-E])\)?\.?$/);
+                const l = lMatch ? lMatch[1] : rawL;
+                const val = String(opt.text ?? opt.value ?? opt.option ?? '').trim();
+                if (['A', 'B', 'C', 'D'].includes(l) || val) opts[l] = val;
               }
             });
           } else if (rawOpts && typeof rawOpts === 'object') {
-            opts.A = String(rawOpts.A ?? rawOpts.a ?? rawOpts['1'] ?? '').trim();
-            opts.B = String(rawOpts.B ?? rawOpts.b ?? rawOpts['2'] ?? '').trim();
-            opts.C = String(rawOpts.C ?? rawOpts.c ?? rawOpts['3'] ?? '').trim();
-            opts.D = String(rawOpts.D ?? rawOpts.d ?? rawOpts['4'] ?? '').trim();
+            const hasZeroKey = '0' in rawOpts;
+            opts.A = String(rawOpts.A ?? rawOpts.a ?? rawOpts[0] ?? (!hasZeroKey ? rawOpts['1'] : '') ?? '').trim();
+            opts.B = String(rawOpts.B ?? rawOpts.b ?? rawOpts[1] ?? (!hasZeroKey ? rawOpts['2'] : '') ?? '').trim();
+            opts.C = String(rawOpts.C ?? rawOpts.c ?? rawOpts[2] ?? (!hasZeroKey ? rawOpts['3'] : '') ?? '').trim();
+            opts.D = String(rawOpts.D ?? rawOpts.d ?? rawOpts[3] ?? (!hasZeroKey ? rawOpts['4'] : '') ?? '').trim();
+            const optE = String(rawOpts.E ?? rawOpts.e ?? rawOpts[4] ?? (!hasZeroKey ? rawOpts['5'] : '') ?? '').trim();
+            if (optE) opts.E = optE;
           }
 
           let correct = 'A';
           const rawAns = item.correct_option ?? item.correctOption ?? item.correct_answer ?? item.correct ?? item.answer ?? item.ans ?? item.ans_key;
           if (typeof rawAns === 'number') {
-            correct = (['A', 'B', 'C', 'D'][rawAns] || 'A');
+            correct = (['A', 'B', 'C', 'D', 'E'][rawAns] || 'A');
           } else if (rawAns !== undefined && rawAns !== null && String(rawAns).trim()) {
             const ansStr = String(rawAns).trim();
-            const letterMatch = ansStr.match(/^(?:option|opt)?\s*\(?([A-D])\)?$/i);
+            const letterMatch = ansStr.match(/^(?:option|opt)?\s*\(?([A-E])\)?$/i);
             if (letterMatch) {
               correct = letterMatch[1].toUpperCase();
             } else {
               const matchedEntry = Object.entries(opts).find(([, val]) => val && val.trim() === ansStr);
-              correct = matchedEntry ? matchedEntry[0] : (ansStr.match(/^[A-D]/i)?.[0]?.toUpperCase() || 'A');
+              correct = matchedEntry ? matchedEntry[0] : (ansStr.match(/^[A-E]/i)?.[0]?.toUpperCase() || 'A');
             }
           }
 
@@ -285,7 +292,7 @@ export function extractQuestionsFromContent(content: string): CAQuestion[] {
             const cleanOpt = cleanOptionText;
 
             const rawOpts = item.options || item.opts || item.choices || item.answers;
-            let opts = { A: '', B: '', C: '', D: '' };
+            let opts: { A: string; B: string; C: string; D: string; [key: string]: string } = { A: '', B: '', C: '', D: '' };
             if (Array.isArray(rawOpts)) {
               opts = {
                 A: cleanOpt(rawOpts[0]),
@@ -293,6 +300,8 @@ export function extractQuestionsFromContent(content: string): CAQuestion[] {
                 C: cleanOpt(rawOpts[2]),
                 D: cleanOpt(rawOpts[3]),
               };
+              const optE = cleanOpt(rawOpts[4]);
+              if (optE) opts.E = optE;
             } else if (rawOpts && typeof rawOpts === 'object') {
               opts = {
                 A: cleanOpt(rawOpts.A || rawOpts.a || rawOpts['1']),
@@ -300,23 +309,25 @@ export function extractQuestionsFromContent(content: string): CAQuestion[] {
                 C: cleanOpt(rawOpts.C || rawOpts.c || rawOpts['3']),
                 D: cleanOpt(rawOpts.D || rawOpts.d || rawOpts['4']),
               };
+              const optE = cleanOpt(rawOpts.E || rawOpts.e || rawOpts['5']);
+              if (optE) opts.E = optE;
             }
 
-            let correct: 'A' | 'B' | 'C' | 'D' = 'A';
+            let correct: string = 'A';
             if (typeof item.ans === 'number') {
-              const letter = (['A', 'B', 'C', 'D'] as const)[item.ans];
+              const letter = (['A', 'B', 'C', 'D', 'E'] as const)[item.ans];
               if (letter) correct = letter;
             } else if (typeof item.ans === 'string') {
-              const m = item.ans.match(/[A-D]/i);
-              if (m) correct = m[0].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+              const m = item.ans.match(/[A-E]/i);
+              if (m) correct = m[0].toUpperCase();
             } else {
               const fallback = item.correct || item.correct_answer || item.answer || item.right || '';
               if (typeof fallback === 'number') {
-                const letter = (['A', 'B', 'C', 'D'] as const)[fallback];
+                const letter = (['A', 'B', 'C', 'D', 'E'] as const)[fallback];
                 if (letter) correct = letter;
               } else {
-                const m = String(fallback).match(/[A-D]/i);
-                if (m) correct = m[0].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+                const m = String(fallback).match(/[A-E]/i);
+                if (m) correct = m[0].toUpperCase();
               }
             }
 
@@ -400,21 +411,21 @@ export function extractQuestionsFromContent(content: string): CAQuestion[] {
           .replace(/^(?:प्र\.?\s*\d+|प्रश्न\s*\d+|Q\s*\d+|\d+)[\.\:\)\-\s]+/i, '')
           .trim();
 
-        // 2. Options A, B, C, D
-        const options = { A: '', B: '', C: '', D: '' };
+        // 2. Options A, B, C, D (and optional E)
+        const options: { A: string; B: string; C: string; D: string; [key: string]: string } = { A: '', B: '', C: '', D: '' };
 
         // 2a. Options inside <ul class="options"><li>...</li></ul>
         const ulOptionsMatch = cardContent.match(/<ul[^>]*class=["'][^"']*options[^"']*["'][^>]*>([\s\S]*?)<\/ul>/i);
         if (ulOptionsMatch) {
           const liMatches = [...ulOptionsMatch[1].matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi)];
-          const letters = ['A', 'B', 'C', 'D'] as const;
-          liMatches.slice(0, 4).forEach((lm, idx) => {
+          const letters = ['A', 'B', 'C', 'D', 'E'] as const;
+          liMatches.slice(0, 5).forEach((lm, idx) => {
             const rawLi = lm[1];
             const optImg = extractImageFromHtml(rawLi);
-            let text = cleanHtmlText(rawLi.replace(/<img[^>]*>/gi, '')).replace(/^\s*[\(\[]?[A-D][\)\]\.\:\-]\s*/i, '').trim();
+            let text = cleanHtmlText(rawLi.replace(/<img[^>]*>/gi, '')).replace(/^\s*[\(\[]?[A-E][\)\]\.\:\-]\s*/i, '').trim();
             if (optImg && !text) text = optImg;
             const key = letters[idx];
-            if (key) options[key] = text;
+            if (key && (idx < 4 || text)) options[key] = text;
           });
         }
 
@@ -422,15 +433,15 @@ export function extractQuestionsFromContent(content: string): CAQuestion[] {
         if (!options.A && !options.B) {
           const radioMatches = [
             ...cardContent.matchAll(
-              /<label[^>]*>[\s\S]*?<input[^>]*value=["']([A-D])["'][^>]*>([\s\S]*?)<\/label>/gi
+              /<label[^>]*>[\s\S]*?<input[^>]*value=["']([A-E])["'][^>]*>([\s\S]*?)<\/label>/gi
             ),
           ];
           if (radioMatches.length >= 2) {
             radioMatches.forEach(m => {
-              const key = m[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+              const key = m[1].toUpperCase();
               const rawLab = m[2];
               const text = cleanOptionText(rawLab);
-              options[key] = text;
+              if (['A', 'B', 'C', 'D'].includes(key) || text) options[key] = text;
             });
           }
         }
@@ -442,12 +453,12 @@ export function extractQuestionsFromContent(content: string): CAQuestion[] {
               /<(?:li|button|div)[^>]*class=["'][^"']*(?:option-item|opt-btn|option)[^"']*["'][^>]*>([\s\S]*?)<\/(?:li|button|div)>/gi
             ),
           ];
-          const letters = ['A', 'B', 'C', 'D'] as const;
-          liMatches.slice(0, 4).forEach((lm, idx) => {
+          const letters = ['A', 'B', 'C', 'D', 'E'] as const;
+          liMatches.slice(0, 5).forEach((lm, idx) => {
             const rawLi = lm[1];
             const text = cleanOptionText(rawLi);
             const key = letters[idx];
-            if (key) options[key] = text;
+            if (key && (idx < 4 || text)) options[key] = text;
           });
         }
 
@@ -455,10 +466,10 @@ export function extractQuestionsFromContent(content: string): CAQuestion[] {
         if (!options.A && !options.B) {
           const lines = cleanHtmlText(cardContent).split('\n').map(l => l.trim()).filter(Boolean);
           lines.forEach(l => {
-            const m = l.match(/^\(?\s*([A-D])\s*[\)\.\:\-]\s*(.+)/i);
+            const m = l.match(/^\(?\s*([A-E])\s*[\)\.\:\-]\s*(.+)/i);
             if (m && !l.includes('सही उत्तर') && !l.includes('Correct Answer') && !l.includes('उत्तर:')) {
-              const k = m[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
-              if (['A', 'B', 'C', 'D'].includes(k) && !options[k]) {
+              const k = m[1].toUpperCase();
+              if (['A', 'B', 'C', 'D', 'E'].includes(k) && !options[k]) {
                 options[k] = cleanOptionText(m[2]);
               }
             }
@@ -466,14 +477,14 @@ export function extractQuestionsFromContent(content: string): CAQuestion[] {
         }
 
         // 3. Correct Answer
-        let correct: 'A' | 'B' | 'C' | 'D' = 'A';
-        const checkAnsMatch = cardContent.match(/checkAnswer\s*\(\s*['"][^'"]*['"]\s*,\s*['"]([A-D])['"]\s*\)/i);
+        let correct: string = 'A';
+        const checkAnsMatch = cardContent.match(/checkAnswer\s*\(\s*['"][^'"]*['"]\s*,\s*['"]([A-E])['"]\s*\)/i);
         if (checkAnsMatch) {
-          correct = checkAnsMatch[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+          correct = checkAnsMatch[1].toUpperCase();
         } else {
-          const ansMatch = cardContent.match(/(?:उत्तर|सही उत्तर|Correct Answer|Ans|Answer)[\s\:\-]+(?:\()?([A-D])(?:\))?/i);
+          const ansMatch = cardContent.match(/(?:उत्तर|सही उत्तर|Correct Answer|Ans|Answer)[\s\:\-]+(?:\()?([A-E])(?:\))?/i);
           if (ansMatch) {
-            correct = ansMatch[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+            correct = ansMatch[1].toUpperCase();
           }
         }
 
@@ -557,19 +568,19 @@ export function extractQuestionsFromContent(content: string): CAQuestion[] {
         const qText = firstOptIdx > 0 ? lines.slice(0, firstOptIdx).join('\n') : lines[0];
         const searchLines = firstOptIdx >= 0 ? lines.slice(firstOptIdx) : lines.slice(1);
 
-        const options = { A: '', B: '', C: '', D: '' };
-        let correct: 'A' | 'B' | 'C' | 'D' = 'A';
+        const options: { A: string; B: string; C: string; D: string; [key: string]: string } = { A: '', B: '', C: '', D: '' };
+        let correct: string = 'A';
         let explanation = '';
 
         searchLines.forEach(line => {
-          const optMatch = line.match(/^\(?([A-D])\)[\.\:\-\s]+(.+)/i) || line.match(/^([A-D])[\.\:\-\s]+(.+)/i);
+          const optMatch = line.match(/^\(?([A-E])\)[\.\:\-\s]+(.+)/i) || line.match(/^([A-E])[\.\:\-\s]+(.+)/i);
           if (optMatch) {
-            const key = optMatch[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+            const key = optMatch[1].toUpperCase();
             options[key] = optMatch[2].trim();
           }
-          const ansMatch = line.match(/(?:उत्तर|सही उत्तर|Ans|Answer|Correct Answer)[\s\:\-]+(?:\()?([A-D])(?:\))?/i);
+          const ansMatch = line.match(/(?:उत्तर|सही उत्तर|Ans|Answer|Correct Answer)[\s\:\-]+(?:\()?([A-E])(?:\))?/i);
           if (ansMatch) {
-            correct = ansMatch[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+            correct = ansMatch[1].toUpperCase();
           }
           const expMatch = line.match(/(?:व्याख्या|स्पष्टीकरण|Exp|Explanation|Solution)[\s\:\-]+(.+)/i);
           if (expMatch) {

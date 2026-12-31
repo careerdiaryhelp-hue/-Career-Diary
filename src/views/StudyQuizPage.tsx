@@ -16,6 +16,16 @@ import {
   saveQuizTranslationCache
 } from '../utils/bilingualQuiz';
 import {
+  DEFAULT_FIFTH_OPTION_KEY,
+  resolveQuizPattern,
+  normalizeOptionKey,
+  normalizeOptionsMapWithFifth,
+  ensureFifthOptionOnQuestion,
+  evaluateQuestionAttempt,
+  formatQuizMark,
+  isOptionSafeSkip
+} from '../utils/quizPattern';
+import {
   BookOpen,
   HelpCircle,
   Clock,
@@ -51,14 +61,15 @@ interface StudyQuizPageProps {
   initialSet?: any;
 }
 
-type ResultReviewTab = 'attempted' | 'incorrect' | 'correct' | 'skipped' | 'all';
+type ResultReviewTab = 'attempted' | 'incorrect' | 'correct' | 'skipped' | 'blank_penalty' | 'all';
 
 interface ReviewedQuestionItem {
   question: Question;
   qNumber: number;
   userAns: string;
   correctAns: string;
-  status: 'correct' | 'incorrect' | 'skipped';
+  status: 'correct' | 'incorrect' | 'skipped' | 'blank_penalty';
+  isSafeSkipOption?: boolean;
 }
 
 function VisibleQuestionTranslator({
@@ -154,29 +165,15 @@ function normalizeToQuizSet(item: any): QuizSet {
   // 1. Prefer structured questions array if present
   if (Array.isArray(item.questions) && item.questions.length > 0) {
     parsedQuestions = item.questions.map((q: any, idx: number) => {
-      let normOptions: Question['options'] = { A: '', B: '', C: '', D: '' };
-      if (Array.isArray(q.options)) {
-        q.options.forEach((opt: any) => {
-          if (opt && opt.label) {
-            normOptions[String(opt.label).toUpperCase()] = opt.text || '';
-          }
-        });
-      } else if (q.options && typeof q.options === 'object') {
-        normOptions = {
-          A: q.options.A || '',
-          B: q.options.B || '',
-          C: q.options.C || '',
-          D: q.options.D || ''
-        };
-      }
+      const normOptions = normalizeOptionsMapWithFifth(q.options);
 
-      let correctOpt = String(q.correct_option || q.correct_answer || 'A').trim().toUpperCase();
-      if (!['A', 'B', 'C', 'D'].includes(correctOpt)) {
+      let correctOpt = normalizeOptionKey(q.correct_option || q.correct_answer || 'A', 'A');
+      if (!['A', 'B', 'C', 'D', 'E'].includes(correctOpt)) {
         const foundKey = Object.entries(normOptions).find(([_, val]) => val.trim() === String(q.correct_answer || '').trim());
         if (foundKey) {
           correctOpt = foundKey[0];
         } else {
-          correctOpt = String(q.correct_option || 'A').toUpperCase();
+          correctOpt = normalizeOptionKey(q.correct_option || 'A', 'A');
         }
       }
 
@@ -233,7 +230,8 @@ function normalizeToQuizSet(item: any): QuizSet {
             A: q.options?.A || '',
             B: q.options?.B || '',
             C: q.options?.C || '',
-            D: q.options?.D || ''
+            D: q.options?.D || '',
+            ...(q.options?.E ? { E: q.options.E } : {})
           },
           correct_answer: q.correct_answer,
           solution: q.solution || '',
@@ -260,8 +258,18 @@ function normalizeToQuizSet(item: any): QuizSet {
     }
   });
 
-  const marks = Number(item.marksPerQuestion) || 4;
-  const neg = Number(item.negativeMarks) || 1;
+  const marks =
+    item.marksPerQuestion !== undefined && item.marksPerQuestion !== null && item.marksPerQuestion !== '' && !Number.isNaN(Number(item.marksPerQuestion))
+      ? Number(item.marksPerQuestion)
+      : 4;
+  const neg =
+    item.negativeMarks !== undefined && item.negativeMarks !== null && item.negativeMarks !== '' && !Number.isNaN(Number(item.negativeMarks))
+      ? Math.abs(Number(item.negativeMarks))
+      : 1;
+  const pattern = resolveQuizPattern({ ...item, negativeMarks: neg }, parsedQuestions);
+  if (pattern.requireFifthOptionForSkip) {
+    parsedQuestions = parsedQuestions.map(q => ensureFifthOptionOnQuestion(q, pattern));
+  }
   const qCount = parsedQuestions.length > 0 ? parsedQuestions.length : (Number(item.totalQuestions) || 150);
 
   return {
@@ -280,7 +288,12 @@ function normalizeToQuizSet(item: any): QuizSet {
     durationMinutes: Number(item.durationMinutes) || 135,
     marksPerQuestion: marks,
     negativeMarks: neg,
-    totalMarks: qCount * marks,
+    optionCount: pattern.optionCount,
+    requireFifthOptionForSkip: pattern.requireFifthOptionForSkip,
+    unattemptedOption: pattern.unattemptedOption,
+    unattemptedOptionLabel: pattern.unattemptedOptionLabel,
+    unattemptedNegativeMarks: pattern.unattemptedNegativeMarks,
+    totalMarks: Number((qCount * marks).toFixed(2)),
     category: item.category || 'BIHAR GOVT EXAMS',
     badge: item.badge || 'Live CBT Mock',
     topicsSummary: item.topicsSummary || { 'General Studies': qCount },
@@ -324,7 +337,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
   const [userSelectedOptions, setUserSelectedOptions] = useState<{ [qId: string]: string }>({});
   const [bookmarkedQuestions, setBookmarkedQuestions] = useState<string[]>([]);
   const [showOnlyBookmarked, setShowOnlyBookmarked] = useState<boolean>(false);
-  const [studyStatusFilter, setStudyStatusFilter] = useState<'all' | 'correct' | 'incorrect' | 'skipped'>('all');
+  const [studyStatusFilter, setStudyStatusFilter] = useState<'all' | 'correct' | 'incorrect' | 'skipped' | 'blank_penalty'>('all');
 
   // ───────── TEST MODE STATE ─────────
   const [testTimeRemaining, setTestTimeRemaining] = useState<number>(() => (selectedSet?.durationMinutes || 135) * 60);
@@ -733,17 +746,24 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
     return map;
   }, [selectedSet]);
 
+  const selectedPattern = useMemo(
+    () => resolveQuizPattern(selectedSet, selectedSet?.questions),
+    [selectedSet]
+  );
+  const skipOptionKey = selectedPattern.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY;
+  const blankNegLabel = formatQuizMark(selectedPattern.unattemptedNegativeMarks);
+
   const filteredStudyQuestions = useMemo(() => {
     return selectedSet.questions.filter(q => {
       if (studyTopic !== 'All' && q.topic !== studyTopic) return false;
       if (studyDifficulty !== 'All' && q.difficulty !== studyDifficulty) return false;
       if (showOnlyBookmarked && !bookmarkedQuestions.includes(q.id)) return false;
       if (hasSubmittedTest && studyStatusFilter !== 'all') {
-        const rawAns = testAnswers[q.id];
-        const isCorrect = !!rawAns && rawAns.trim().toUpperCase() === (q.correct_answer || '').trim().toUpperCase();
-        if (studyStatusFilter === 'correct' && !isCorrect) return false;
-        if (studyStatusFilter === 'incorrect' && (!rawAns || isCorrect)) return false;
-        if (studyStatusFilter === 'skipped' && !!rawAns) return false;
+        const evalRes = evaluateQuestionAttempt(testAnswers[q.id], q.correct_answer, selectedSet.marksPerQuestion, selectedSet.negativeMarks, selectedPattern);
+        if (studyStatusFilter === 'correct' && evalRes.status !== 'correct') return false;
+        if (studyStatusFilter === 'incorrect' && evalRes.status !== 'incorrect') return false;
+        if (studyStatusFilter === 'blank_penalty' && evalRes.status !== 'blank_penalty') return false;
+        if (studyStatusFilter === 'skipped' && evalRes.status !== 'skipped') return false;
       }
       if (studySearch.trim()) {
         const query = studySearch.toLowerCase().trim();
@@ -768,7 +788,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
       }
       return true;
     });
-  }, [selectedSet, studyTopic, studyDifficulty, showOnlyBookmarked, bookmarkedQuestions, studySearch, hasSubmittedTest, studyStatusFilter, testAnswers, translatedTexts]);
+  }, [selectedSet, selectedPattern, studyTopic, studyDifficulty, showOnlyBookmarked, bookmarkedQuestions, studySearch, hasSubmittedTest, studyStatusFilter, testAnswers, translatedTexts]);
 
   const uniqueTopics = useMemo(() => {
     const topics = Array.from(new Set(selectedSet.questions.map(q => q.topic)));
@@ -807,15 +827,18 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
     let correct = 0;
     let incorrect = 0;
     let skipped = 0;
-    const topicStats: { [t: string]: { total: number; correct: number; incorrect: number; skipped: number } } = {};
+    let safeSkipped = 0;
+    let blankPenalty = 0;
+    const topicStats: { [t: string]: { total: number; correct: number; incorrect: number; skipped: number; blankPenalty: number } } = {};
     const reviewedQuestions: ReviewedQuestionItem[] = [];
     const correctList: ReviewedQuestionItem[] = [];
     const incorrectList: ReviewedQuestionItem[] = [];
     const skippedList: ReviewedQuestionItem[] = [];
+    const blankPenaltyList: ReviewedQuestionItem[] = [];
 
     selectedSet.questions.forEach((q, idx) => {
       if (!topicStats[q.topic]) {
-        topicStats[q.topic] = { total: 0, correct: 0, incorrect: 0, skipped: 0 };
+        topicStats[q.topic] = { total: 0, correct: 0, incorrect: 0, skipped: 0, blankPenalty: 0 };
       }
       topicStats[q.topic].total += 1;
 
@@ -823,19 +846,21 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
       const userAns = rawUserAns ? rawUserAns.trim().toUpperCase() : '';
       const correctAns = (q.correct_answer || '').trim().toUpperCase();
 
-      let status: 'correct' | 'incorrect' | 'skipped' = 'skipped';
-      if (!userAns) {
-        skipped += 1;
-        topicStats[q.topic].skipped += 1;
-        status = 'skipped';
-      } else if (userAns === correctAns) {
+      const evalRes = evaluateQuestionAttempt(userAns, correctAns, selectedSet.marksPerQuestion, selectedSet.negativeMarks, selectedPattern);
+
+      if (evalRes.status === 'correct') {
         correct += 1;
         topicStats[q.topic].correct += 1;
-        status = 'correct';
-      } else {
+      } else if (evalRes.status === 'incorrect') {
         incorrect += 1;
         topicStats[q.topic].incorrect += 1;
-        status = 'incorrect';
+      } else if (evalRes.status === 'blank_penalty') {
+        blankPenalty += 1;
+        topicStats[q.topic].blankPenalty += 1;
+      } else {
+        skipped += 1;
+        if (evalRes.isSafeSkipOption) safeSkipped += 1;
+        topicStats[q.topic].skipped += 1;
       }
 
       const item: ReviewedQuestionItem = {
@@ -843,17 +868,22 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
         qNumber: idx + 1,
         userAns,
         correctAns,
-        status
+        status: evalRes.status,
+        isSafeSkipOption: evalRes.isSafeSkipOption
       };
       reviewedQuestions.push(item);
-      if (status === 'correct') correctList.push(item);
-      else if (status === 'incorrect') incorrectList.push(item);
+      if (evalRes.status === 'correct') correctList.push(item);
+      else if (evalRes.status === 'incorrect') incorrectList.push(item);
+      else if (evalRes.status === 'blank_penalty') blankPenaltyList.push(item);
       else skippedList.push(item);
     });
 
     const totalQuestions = selectedSet.questions.length;
     const attempted = correct + incorrect;
-    const rawScore = (correct * selectedSet.marksPerQuestion) - (incorrect * selectedSet.negativeMarks);
+    const blankPenaltyTotal = selectedPattern.requireFifthOptionForSkip
+      ? Number((blankPenalty * selectedPattern.unattemptedNegativeMarks).toFixed(2))
+      : 0;
+    const rawScore = Number(((correct * selectedSet.marksPerQuestion) - (incorrect * selectedSet.negativeMarks) - blankPenaltyTotal).toFixed(2));
     const score = Math.max(0, rawScore);
     const percentage = selectedSet.totalMarks > 0 ? ((score / selectedSet.totalMarks) * 100).toFixed(1) : '0.0';
     const accuracy = attempted > 0 ? ((correct / attempted) * 100).toFixed(1) : '0';
@@ -865,6 +895,9 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
       correct,
       incorrect,
       skipped,
+      safeSkipped,
+      blankPenalty,
+      blankPenaltyTotal,
       score,
       rawScore,
       percentage,
@@ -874,9 +907,10 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
       reviewedQuestions,
       correctList,
       incorrectList,
-      skippedList
+      skippedList,
+      blankPenaltyList
     };
-  }, [selectedSet, testAnswers, testTimeRemaining]);
+  }, [selectedSet, selectedPattern, testAnswers, testTimeRemaining]);
 
   const activeResultTab: ResultReviewTab = resultReviewTab ?? (testResults.attempted > 0 ? 'attempted' : 'all');
 
@@ -1081,18 +1115,24 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
   };
 
   const renderResultQuestionCard = (item: ReviewedQuestionItem) => {
-    const { question: q, qNumber, userAns, correctAns, status } = item;
+    const { question: q, qNumber, userAns, correctAns, status, isSafeSkipOption } = item;
     const isCorrect = status === 'correct';
     const isIncorrect = status === 'incorrect';
-    const borderColor = isCorrect ? '#86efac' : isIncorrect ? '#fca5a5' : '#e2e8f0';
-    const headerBg = isCorrect ? '#f0fdf4' : isIncorrect ? '#fef2f2' : '#f8fafc';
-    const statusBadgeBg = isCorrect ? '#dcfce7' : isIncorrect ? '#fee2e2' : '#f1f5f9';
-    const statusBadgeColor = isCorrect ? '#166534' : isIncorrect ? '#991b1b' : '#475569';
+    const isBlankPenalty = status === 'blank_penalty';
+    const isSafeSkip = status === 'skipped' && Boolean(isSafeSkipOption);
+    const borderColor = isCorrect ? '#86efac' : isIncorrect ? '#fca5a5' : isBlankPenalty ? '#fdba74' : isSafeSkip ? '#bae6fd' : '#e2e8f0';
+    const headerBg = isCorrect ? '#f0fdf4' : isIncorrect ? '#fef2f2' : isBlankPenalty ? '#fff7ed' : isSafeSkip ? '#f0f9ff' : '#f8fafc';
+    const statusBadgeBg = isCorrect ? '#dcfce7' : isIncorrect ? '#fee2e2' : isBlankPenalty ? '#ffedd5' : isSafeSkip ? '#e0f2fe' : '#f1f5f9';
+    const statusBadgeColor = isCorrect ? '#166534' : isIncorrect ? '#991b1b' : isBlankPenalty ? '#9a3412' : isSafeSkip ? '#075985' : '#475569';
     const statusBadgeText = isCorrect
       ? `सही उत्तर (+${selectedSet.marksPerQuestion})`
       : isIncorrect
         ? `गलत उत्तर (-${selectedSet.negativeMarks})`
-        : 'छोड़ा गया (Skipped • 0)';
+        : isBlankPenalty
+          ? `बिना ${skipOptionKey} छोड़ा (-${blankNegLabel})`
+          : isSafeSkip
+            ? `विकल्प ${skipOptionKey} — अनुत्तरित (0 अंक)`
+            : 'छोड़ा गया (Skipped • 0)';
 
     return (
       <article
@@ -1124,7 +1164,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
               style={{
                 fontSize: '0.8rem',
                 fontWeight: 800,
-                backgroundColor: isCorrect ? '#15803d' : isIncorrect ? '#dc2626' : '#334155',
+                backgroundColor: isCorrect ? '#15803d' : isIncorrect ? '#dc2626' : isBlankPenalty ? '#ea580c' : isSafeSkip ? '#0284c7' : '#334155',
                 color: '#ffffff',
                 padding: '3px 10px',
                 borderRadius: '6px'
@@ -1198,6 +1238,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
               const normKey = optKey.trim().toUpperCase();
               const isUserPick = userAns === normKey;
               const isRightOpt = correctAns === normKey;
+              const isSkipOpt = isOptionSafeSkip(normKey, selectedPattern);
 
               let optBg = '#f8fafc';
               let optBorder = '#e2e8f0';
@@ -1210,6 +1251,12 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 optBorder = '#4ade80';
                 optColor = '#166534';
                 circleBg = '#16a34a';
+                circleColor = '#ffffff';
+              } else if (isUserPick && isSkipOpt && isSafeSkip) {
+                optBg = '#f0f9ff';
+                optBorder = '#38bdf8';
+                optColor = '#075985';
+                circleBg = '#0284c7';
                 circleColor = '#ffffff';
               } else if (isUserPick && !isRightOpt) {
                 optBg = '#fef2f2';
@@ -1269,12 +1316,18 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                         whiteSpace: 'nowrap',
                         padding: '2px 7px',
                         borderRadius: '10px',
-                        backgroundColor: isRightOpt ? '#dcfce7' : '#fee2e2',
-                        color: isRightOpt ? '#166534' : '#991b1b',
+                        backgroundColor: isRightOpt ? '#dcfce7' : (isSkipOpt && isSafeSkip ? '#e0f2fe' : '#fee2e2'),
+                        color: isRightOpt ? '#166534' : (isSkipOpt && isSafeSkip ? '#075985' : '#991b1b'),
                         alignSelf: 'center'
                       }}
                     >
-                      {isRightOpt && isUserPick ? '✓ आपका सही उत्तर' : isRightOpt ? '✓ सही उत्तर' : '✗ आपका उत्तर'}
+                      {isRightOpt && isUserPick
+                        ? '✓ आपका सही उत्तर'
+                        : isRightOpt
+                          ? '✓ सही उत्तर'
+                          : isSkipOpt && isSafeSkip
+                            ? '✓ अनुत्तरित (0 अंक)'
+                            : '✗ आपका उत्तर'}
                     </span>
                   )}
                 </div>
@@ -1300,8 +1353,14 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
           >
             <div>
               <span style={{ color: '#64748b', fontWeight: 600 }}>आपका उत्तर (Your Answer): </span>
-              <strong style={{ color: isCorrect ? '#16a34a' : isIncorrect ? '#dc2626' : '#64748b' }}>
-                {userAns ? `विकल्प (${userAns})` : 'छोड़ा गया (Not Attempted)'}
+              <strong style={{ color: isCorrect ? '#16a34a' : isIncorrect ? '#dc2626' : isBlankPenalty ? '#ea580c' : isSafeSkip ? '#0284c7' : '#64748b' }}>
+                {isSafeSkip
+                  ? `विकल्प (${userAns}) — अनुत्तरित (0 अंक)`
+                  : userAns
+                    ? `विकल्प (${userAns})`
+                    : isBlankPenalty
+                      ? `कुछ नहीं चुना — बिना ${skipOptionKey} (-${blankNegLabel} अंक)`
+                      : 'छोड़ा गया (Not Attempted)'}
               </strong>
             </div>
             <div>
@@ -1433,7 +1492,9 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
 
             {/* Set Cards Grid */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '20px' }}>
-              {allSets.map(set => (
+              {allSets.map(set => {
+                const setPat = resolveQuizPattern(set, set.questions);
+                return (
                 <div
                   key={set.id}
                   style={{
@@ -1459,6 +1520,15 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                         <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#0369a1', backgroundColor: '#f0f9ff', padding: '3px 8px', borderRadius: '6px', border: '1px solid #bae6fd' }}>
                           🌐 Hindi &amp; English
                         </span>
+                        {setPat.requireFifthOptionForSkip ? (
+                          <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#c2410c', backgroundColor: '#fff7ed', padding: '3px 8px', borderRadius: '6px', border: '1px solid #fdba74' }}>
+                            5 Options (No {setPat.unattemptedOption}: -{formatQuizMark(setPat.unattemptedNegativeMarks)})
+                          </span>
+                        ) : setPat.hasFifthOption ? (
+                          <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#1d4ed8', backgroundColor: '#eff6ff', padding: '3px 8px', borderRadius: '6px', border: '1px solid #bfdbfe' }}>
+                            5 Options (A–E)
+                          </span>
+                        ) : null}
                         {set.badge && (
                           <span style={{ fontSize: '0.72rem', fontWeight: 600, color: '#dc2626', backgroundColor: '#fef2f2', padding: '3px 8px', borderRadius: '6px', border: '1px solid #fecaca' }}>
                             ★ {set.badge}
@@ -1577,7 +1647,8 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     </a>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Display Ad Slot in Hub View */}
@@ -1739,7 +1810,12 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     { id: 'all' as const, label: `All (${testResults.totalQuestions})`, bg: '#2563eb' },
                     { id: 'correct' as const, label: `✅ Correct (${testResults.correct})`, bg: '#16a34a' },
                     { id: 'incorrect' as const, label: `❌ Wrong (${testResults.incorrect})`, bg: '#dc2626' },
-                    { id: 'skipped' as const, label: `⏭️ Skipped (${testResults.skipped})`, bg: '#475569' },
+                    ...(selectedPattern.requireFifthOptionForSkip
+                      ? [
+                          { id: 'blank_penalty' as const, label: `⚠️ No ${skipOptionKey} (${testResults.blankPenalty})`, bg: '#ea580c' },
+                          { id: 'skipped' as const, label: `⏭️ Option ${skipOptionKey} (${testResults.safeSkipped})`, bg: '#0284c7' }
+                        ]
+                      : [{ id: 'skipped' as const, label: `⏭️ Skipped (${testResults.skipped})`, bg: '#475569' }]),
                   ].map(item => (
                     <button
                       key={item.id}
@@ -1835,7 +1911,11 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 const isBookmarked = bookmarkedQuestions.includes(q.id);
                 const trueQNum = questionNumberById[q.id] || idx + 1;
                 const rawTestAns = hasSubmittedTest ? testAnswers[q.id] : '';
-                const testIsCorrect = !!rawTestAns && rawTestAns.trim().toUpperCase() === (q.correct_answer || '').trim().toUpperCase();
+                const testEval = evaluateQuestionAttempt(rawTestAns, q.correct_answer, selectedSet.marksPerQuestion, selectedSet.negativeMarks, selectedPattern);
+                const testIsCorrect = testEval.status === 'correct';
+                const testIsBlankPenalty = testEval.status === 'blank_penalty';
+                const testIsSafeSkip = testEval.status === 'skipped' && testEval.isSafeSkipOption;
+                const studyIsSafeSkip = Boolean(selectedOpt && isOptionSafeSkip(selectedOpt, selectedPattern) && String(q.correct_answer || '').trim().toUpperCase() !== skipOptionKey);
 
                 return (
                   <React.Fragment key={q.id}>
@@ -1845,7 +1925,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                         backgroundColor: '#ffffff',
                         borderRadius: '12px',
                         border: hasSubmittedTest
-                          ? `1.5px solid ${!rawTestAns ? '#e2e8f0' : testIsCorrect ? '#86efac' : '#fca5a5'}`
+                          ? `1.5px solid ${testIsCorrect ? '#86efac' : testEval.status === 'incorrect' ? '#fca5a5' : testIsBlankPenalty ? '#fdba74' : testIsSafeSkip ? '#7dd3fc' : '#e2e8f0'}`
                           : '1px solid #e2e8f0',
                         padding: '20px',
                         boxShadow: '0 2px 5px rgba(0,0,0,0.03)'
@@ -1870,11 +1950,19 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                               fontWeight: 700,
                               padding: '2px 8px',
                               borderRadius: '4px',
-                              backgroundColor: !rawTestAns ? '#f1f5f9' : testIsCorrect ? '#dcfce7' : '#fee2e2',
-                              color: !rawTestAns ? '#475569' : testIsCorrect ? '#166534' : '#991b1b'
+                              backgroundColor: testIsCorrect ? '#dcfce7' : testEval.status === 'incorrect' ? '#fee2e2' : testIsBlankPenalty ? '#ffedd5' : testIsSafeSkip ? '#e0f2fe' : '#f1f5f9',
+                              color: testIsCorrect ? '#166534' : testEval.status === 'incorrect' ? '#991b1b' : testIsBlankPenalty ? '#9a3412' : testIsSafeSkip ? '#075985' : '#475569'
                             }}
                           >
-                            {!rawTestAns ? '⏭️ Skipped' : testIsCorrect ? `✅ Correct (+${selectedSet.marksPerQuestion})` : `❌ Wrong (-${selectedSet.negativeMarks})`}
+                            {testIsCorrect
+                              ? `✅ Correct (+${selectedSet.marksPerQuestion})`
+                              : testEval.status === 'incorrect'
+                                ? `❌ Wrong (-${selectedSet.negativeMarks})`
+                                : testIsBlankPenalty
+                                  ? `⚠️ No ${skipOptionKey} (-${blankNegLabel})`
+                                  : testIsSafeSkip
+                                    ? `⏭️ Option ${skipOptionKey} (0)`
+                                    : '⏭️ Skipped'}
                           </span>
                         )}
                         <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#2563eb', background: '#eff6ff', padding: '2px 8px', borderRadius: '4px' }}>
@@ -1929,13 +2017,14 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                       </div>
                     ))}
 
-                    {/* Options (A, B, C, D) */}
+                    {/* Options (A, B, C, D / E) */}
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '10px', marginBottom: '16px' }}>
                       {Object.entries(q.options).map(([optKey, optText]) => {
                         const isSelected = selectedOpt === optKey;
                         const isCorrect = q.correct_answer === optKey;
+                        const isSkipOpt = isOptionSafeSkip(optKey, selectedPattern);
                         let optBg = '#f8fafc';
-                        let optBorder = '#e2e8f0';
+                        let optBorder = isSkipOpt ? '1.5px dashed #38bdf8' : '#e2e8f0';
                         let optColor = '#334155';
 
                         if (isAnswerRevealed) {
@@ -1943,15 +2032,19 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                             optBg = '#f0fdf4';
                             optBorder = '#86efac';
                             optColor = '#166534';
+                          } else if (isSelected && isSkipOpt && studyIsSafeSkip) {
+                            optBg = '#f0f9ff';
+                            optBorder = '#38bdf8';
+                            optColor = '#075985';
                           } else if (isSelected) {
                             optBg = '#fef2f2';
                             optBorder = '#fca5a5';
                             optColor = '#991b1b';
                           }
                         } else if (isSelected) {
-                          optBg = '#eff6ff';
-                          optBorder = '#93c5fd';
-                          optColor = '#1d4ed8';
+                          optBg = isSkipOpt ? '#f0f9ff' : '#eff6ff';
+                          optBorder = isSkipOpt ? '#38bdf8' : '#93c5fd';
+                          optColor = isSkipOpt ? '#075985' : '#1d4ed8';
                         }
 
                         return (
@@ -1988,8 +2081,8 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                                 width: '22px',
                                 height: '22px',
                                 borderRadius: '50%',
-                                backgroundColor: isAnswerRevealed && isCorrect ? '#22c55e' : isSelected ? '#2563eb' : '#e2e8f0',
-                                color: isAnswerRevealed && isCorrect || isSelected ? '#ffffff' : '#475569',
+                                backgroundColor: isAnswerRevealed && isCorrect ? '#22c55e' : isSelected ? (isSkipOpt ? '#0284c7' : '#2563eb') : (isSkipOpt ? '#e0f2fe' : '#e2e8f0'),
+                                color: (isAnswerRevealed && isCorrect) || isSelected ? '#ffffff' : (isSkipOpt ? '#0369a1' : '#475569'),
                                 fontSize: '0.78rem',
                                 fontWeight: 700,
                                 flexShrink: 0,
@@ -1999,6 +2092,11 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                               {optKey}
                             </span>
                             <span style={{ flex: 1, whiteSpace: 'pre-line' }}>{renderLocalizedOptionContent(q, optKey, optText)}</span>
+                            {isSkipOpt && (
+                              <span className="notranslate" translate="no" style={{ fontSize: '0.68rem', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', background: '#e0f2fe', color: '#0369a1', whiteSpace: 'nowrap' }}>
+                                0 अंक
+                              </span>
+                            )}
                           </div>
                         );
                       })}
@@ -2031,8 +2129,8 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                       </button>
 
                       {isAnswerRevealed && (
-                        <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#16a34a', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                          <Check size={16} /> Correct: {q.correct_answer}
+                        <span style={{ fontSize: '0.85rem', fontWeight: 700, color: studyIsSafeSkip ? '#0284c7' : '#16a34a', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          <Check size={16} /> {studyIsSafeSkip ? `Option ${skipOptionKey} (0 Marks) • Correct: ${q.correct_answer}` : `Correct: ${q.correct_answer}`}
                         </span>
                       )}
                     </div>
@@ -2051,6 +2149,11 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                           color: '#1e293b'
                         }}
                       >
+                        {studyIsSafeSkip && (
+                          <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0369a1', background: '#e0f2fe', padding: '5px 10px', borderRadius: '6px', marginBottom: '8px', display: 'inline-block' }}>
+                            ⏭️ आपने विकल्प ({skipOptionKey}) अनुत्तरित चुना — 0 अंक (कोई नेगेटिव मार्किंग नहीं)
+                          </div>
+                        )}
                         <div style={{ fontWeight: 700, color: '#166534', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                           💡 विस्तृत व्याख्या एवं समाधान (Detailed Solution):
                         </div>
@@ -2277,6 +2380,9 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     </div>
                     <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#16a34a' }}>
                       Mark: +{selectedSet.marksPerQuestion} | Neg: -{selectedSet.negativeMarks}
+                      {selectedPattern.requireFifthOptionForSkip && (
+                        <span style={{ color: '#ea580c' }}> | No {skipOptionKey}: -{blankNegLabel}</span>
+                      )}
                     </div>
                   </div>
 
@@ -2305,9 +2411,10 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                   ))}
 
                   {/* Options */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '24px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: selectedPattern.requireFifthOptionForSkip ? '12px' : '24px' }}>
                     {Object.entries(currentTestQuestion.options).map(([optKey, optText]) => {
                       const isSelected = testAnswers[currentTestQuestion.id] === optKey;
+                      const isSkipOpt = isOptionSafeSkip(optKey, selectedPattern);
                       return (
                         <div
                           key={optKey}
@@ -2315,8 +2422,12 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                           style={{
                             padding: '12px 16px',
                             borderRadius: '10px',
-                            border: `2px solid ${isSelected ? '#2563eb' : '#e2e8f0'}`,
-                            backgroundColor: isSelected ? '#eff6ff' : '#ffffff',
+                            border: isSelected
+                              ? `2px solid ${isSkipOpt ? '#0284c7' : '#2563eb'}`
+                              : (isSkipOpt ? '1.5px dashed #38bdf8' : '2px solid #e2e8f0'),
+                            backgroundColor: isSelected
+                              ? (isSkipOpt ? '#f0f9ff' : '#eff6ff')
+                              : (isSkipOpt ? '#f8fafc' : '#ffffff'),
                             cursor: 'pointer',
                             display: 'flex',
                             alignItems: 'flex-start',
@@ -2334,8 +2445,8 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                               width: '24px',
                               height: '24px',
                               borderRadius: '50%',
-                              backgroundColor: isSelected ? '#2563eb' : '#f1f5f9',
-                              color: isSelected ? '#ffffff' : '#475569',
+                              backgroundColor: isSelected ? (isSkipOpt ? '#0284c7' : '#2563eb') : (isSkipOpt ? '#e0f2fe' : '#f1f5f9'),
+                              color: isSelected ? '#ffffff' : (isSkipOpt ? '#0369a1' : '#475569'),
                               fontSize: '0.85rem',
                               fontWeight: 700,
                               flexShrink: 0
@@ -2343,13 +2454,27 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                           >
                             {optKey}
                           </span>
-                          <span style={{ fontSize: '0.95rem', color: isSelected ? '#1d4ed8' : '#334155', fontWeight: isSelected ? 600 : 500, lineHeight: 1.5, whiteSpace: 'pre-line' }}>
+                          <span style={{ flex: 1, fontSize: '0.95rem', color: isSelected ? (isSkipOpt ? '#075985' : '#1d4ed8') : '#334155', fontWeight: isSelected ? 600 : 500, lineHeight: 1.5, whiteSpace: 'pre-line' }}>
                             {renderLocalizedOptionContent(currentTestQuestion, optKey, optText)}
                           </span>
+                          {isSkipOpt && (
+                            <span
+                              className="notranslate"
+                              translate="no"
+                              style={{ fontSize: '0.7rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: '#e0f2fe', color: '#0369a1', whiteSpace: 'nowrap', flexShrink: 0, alignSelf: 'center' }}
+                            >
+                              0 अंक • सेफ़ स्किप
+                            </span>
+                          )}
                         </div>
                       );
                     })}
                   </div>
+                  {selectedPattern.requireFifthOptionForSkip && (
+                    <div style={{ marginBottom: '20px', padding: '10px 12px', borderRadius: '8px', background: '#fff7ed', border: '1px solid #fdba74', color: '#9a3412', fontSize: '0.8rem', fontWeight: 600, lineHeight: 1.45 }}>
+                      ⚠️ नियम: उत्तर न जानने पर बिना नेगेटिव के छोड़ने हेतु विकल्प <strong>({skipOptionKey})</strong> चुनें (0 अंक)। बिना {skipOptionKey} खाली छोड़ने पर <strong>-{blankNegLabel}</strong> नेगेटिव मार्क कटेगा।
+                    </div>
+                  )}
 
                   {/* Bottom Navigation Toolbar */}
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px', paddingTop: '16px', borderTop: '1px solid #f1f5f9' }}>
@@ -2498,11 +2623,19 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '0.75rem', marginBottom: '14px', background: '#f8fafc', padding: '10px', borderRadius: '8px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <span style={{ width: '12px', height: '12px', borderRadius: '50%', backgroundColor: '#22c55e' }} />
-                    Answered: {Object.keys(testAnswers).length}
+                    Answered: {testResults.attempted}
                   </div>
+                  {selectedPattern.requireFifthOptionForSkip && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ width: '12px', height: '12px', borderRadius: '50%', backgroundColor: '#0284c7' }} />
+                      Option {skipOptionKey}: {testResults.safeSkipped}
+                    </div>
+                  )}
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <span style={{ width: '12px', height: '12px', borderRadius: '50%', backgroundColor: '#ef4444' }} />
-                    Unanswered: {Object.keys(visitedQuestions).length - Object.keys(testAnswers).length}
+                    {selectedPattern.requireFifthOptionForSkip
+                      ? `No ${skipOptionKey}: ${testResults.blankPenalty}`
+                      : `Unanswered: ${Math.max(0, Object.keys(visitedQuestions).length - Object.keys(testAnswers).length)}`}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <span style={{ width: '12px', height: '12px', borderRadius: '50%', backgroundColor: '#a855f7' }} />
@@ -2510,7 +2643,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <span style={{ width: '12px', height: '12px', borderRadius: '50%', backgroundColor: '#cbd5e1' }} />
-                    Not Visited: {selectedSet.total_questions - Object.keys(visitedQuestions).length}
+                    Not Visited: {Math.max(0, selectedSet.total_questions - Object.keys(visitedQuestions).length)}
                   </div>
                 </div>
 
@@ -2521,7 +2654,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     onChange={(e) => setTestSectionFilter(e.target.value)}
                     style={{ width: '100%', padding: '6px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.8rem', fontWeight: 600 }}
                   >
-                    <option value="All">All Sections (150)</option>
+                    <option value="All">All Sections ({selectedSet.total_questions})</option>
                     {uniqueTopics.filter(t => t !== 'All').map(t => (
                       <option key={t} value={t}>{t}</option>
                     ))}
@@ -2534,7 +2667,9 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     if (testSectionFilter !== 'All' && q.topic !== testSectionFilter) return null;
 
                     const isCurrent = i === currentQuestionIndex;
-                    const isAnswered = !!testAnswers[q.id];
+                    const picked = testAnswers[q.id];
+                    const isSafeSkipPicked = Boolean(picked && isOptionSafeSkip(picked, selectedPattern) && String(q.correct_answer || '').trim().toUpperCase() !== skipOptionKey);
+                    const isAnswered = Boolean(picked && !isSafeSkipPicked);
                     const isMarked = !!markedForReview[q.id];
                     const isVisited = !!visitedQuestions[q.id];
 
@@ -2544,6 +2679,10 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
 
                     if (isAnswered) {
                       bg = '#22c55e';
+                      textCol = '#ffffff';
+                      border = 'none';
+                    } else if (isSafeSkipPicked) {
+                      bg = '#0284c7';
                       textCol = '#ffffff';
                       border = 'none';
                     } else if (isMarked) {
@@ -2662,11 +2801,19 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', fontSize: '0.72rem', marginBottom: '12px', background: '#f8fafc', padding: '8px', borderRadius: '8px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <span style={{ width: '10px', height: '10px', borderRadius: '50%', backgroundColor: '#22c55e' }} />
-                      Answered: {Object.keys(testAnswers).length}
+                      Answered: {testResults.attempted}
                     </div>
+                    {selectedPattern.requireFifthOptionForSkip && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span style={{ width: '10px', height: '10px', borderRadius: '50%', backgroundColor: '#0284c7' }} />
+                        Option {skipOptionKey}: {testResults.safeSkipped}
+                      </div>
+                    )}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <span style={{ width: '10px', height: '10px', borderRadius: '50%', backgroundColor: '#ef4444' }} />
-                      Unanswered: {Object.keys(visitedQuestions).length - Object.keys(testAnswers).length}
+                      {selectedPattern.requireFifthOptionForSkip
+                        ? `No ${skipOptionKey}: ${testResults.blankPenalty}`
+                        : `Unanswered: ${Math.max(0, Object.keys(visitedQuestions).length - Object.keys(testAnswers).length)}`}
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <span style={{ width: '10px', height: '10px', borderRadius: '50%', backgroundColor: '#a855f7' }} />
@@ -2674,7 +2821,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <span style={{ width: '10px', height: '10px', borderRadius: '50%', backgroundColor: '#cbd5e1' }} />
-                      Not Visited: {selectedSet.total_questions - Object.keys(visitedQuestions).length}
+                      Not Visited: {Math.max(0, selectedSet.total_questions - Object.keys(visitedQuestions).length)}
                     </div>
                   </div>
 
@@ -2697,7 +2844,9 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     {selectedSet.questions.map((q, i) => {
                       if (testSectionFilter !== 'All' && q.topic !== testSectionFilter) return null;
                       const isCurrent = i === currentQuestionIndex;
-                      const isAnswered = !!testAnswers[q.id];
+                      const picked = testAnswers[q.id];
+                      const isSafeSkipPicked = Boolean(picked && isOptionSafeSkip(picked, selectedPattern) && String(q.correct_answer || '').trim().toUpperCase() !== skipOptionKey);
+                      const isAnswered = Boolean(picked && !isSafeSkipPicked);
                       const isMarked = !!markedForReview[q.id];
                       const isVisited = !!visitedQuestions[q.id];
 
@@ -2707,6 +2856,10 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
 
                       if (isAnswered) {
                         bg = '#22c55e';
+                        textCol = '#ffffff';
+                        border = 'none';
+                      } else if (isSafeSkipPicked) {
+                        bg = '#0284c7';
                         textCol = '#ffffff';
                         border = 'none';
                       } else if (isMarked) {
@@ -2817,20 +2970,38 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                   </p>
 
                   {/* Summary Table */}
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px', background: '#f8fafc', padding: '12px', borderRadius: '10px', marginBottom: '16px', textAlign: 'center' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: selectedPattern.requireFifthOptionForSkip ? 'repeat(2, 1fr)' : 'repeat(3, 1fr)', gap: '10px', background: '#f8fafc', padding: '12px', borderRadius: '10px', marginBottom: selectedPattern.requireFifthOptionForSkip && testResults.blankPenalty > 0 ? '12px' : '16px', textAlign: 'center' }}>
                     <div>
                       <div style={{ fontSize: '0.75rem', color: '#64748b' }}>Total</div>
                       <div style={{ fontSize: '1.1rem', fontWeight: 700 }}>{selectedSet.total_questions}</div>
                     </div>
                     <div>
-                      <div style={{ fontSize: '0.75rem', color: '#16a34a' }}>Answered</div>
-                      <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#16a34a' }}>{Object.keys(testAnswers).length}</div>
+                      <div style={{ fontSize: '0.75rem', color: '#16a34a' }}>{selectedPattern.requireFifthOptionForSkip ? 'Answered (A–D)' : 'Answered'}</div>
+                      <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#16a34a' }}>{testResults.attempted}</div>
                     </div>
-                    <div>
-                      <div style={{ fontSize: '0.75rem', color: '#dc2626' }}>Left</div>
-                      <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#dc2626' }}>{selectedSet.total_questions - Object.keys(testAnswers).length}</div>
-                    </div>
+                    {selectedPattern.requireFifthOptionForSkip ? (
+                      <>
+                        <div>
+                          <div style={{ fontSize: '0.75rem', color: '#0284c7' }}>Option {skipOptionKey} (0 Marks)</div>
+                          <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#0284c7' }}>{testResults.safeSkipped}</div>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: '0.75rem', color: '#ea580c' }}>Blank / No {skipOptionKey} (-{blankNegLabel})</div>
+                          <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#ea580c' }}>{testResults.blankPenalty}</div>
+                        </div>
+                      </>
+                    ) : (
+                      <div>
+                        <div style={{ fontSize: '0.75rem', color: '#dc2626' }}>Left</div>
+                        <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#dc2626' }}>{Math.max(0, selectedSet.total_questions - testResults.attempted)}</div>
+                      </div>
+                    )}
                   </div>
+                  {selectedPattern.requireFifthOptionForSkip && testResults.blankPenalty > 0 && (
+                    <div style={{ background: '#fff7ed', border: '1.5px solid #fdba74', color: '#9a3412', borderRadius: '8px', padding: '10px 12px', fontSize: '0.82rem', fontWeight: 700, marginBottom: '16px', lineHeight: 1.45 }}>
+                      ⚠️ चेतावनी: {testResults.blankPenalty} प्रश्न बिना विकल्प ({skipOptionKey}) चुने खाली हैं! अभी सबमिट करने पर -{formatQuizMark(testResults.blankPenaltyTotal)} अंक कटेंगे।
+                    </div>
+                  )}
 
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                     <button
@@ -3015,7 +3186,12 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 मॉक टेस्ट परिणाम (Test Performance Scorecard)
               </h2>
               <p style={{ fontSize: '0.95rem', opacity: 0.9, margin: '0 0 24px 0' }}>
-                {selectedSet.title} • Negative Marking Scheme (-{selectedSet.negativeMarks} / +{selectedSet.marksPerQuestion})
+                {selectedSet.title} • Marking: +{selectedSet.marksPerQuestion} / -{selectedSet.negativeMarks}
+                {selectedPattern.requireFifthOptionForSkip
+                  ? ` • बिना ${skipOptionKey}: -${blankNegLabel}`
+                  : selectedPattern.hasFifthOption
+                    ? ' • 5 Options (A–E)'
+                    : ''}
               </p>
 
               {/* Major Score Circle */}
@@ -3100,25 +3276,68 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                   <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>{testResults.incorrect}</div>
                   <div style={{ fontSize: '0.68rem', marginTop: '3px', opacity: 0.9 }}>सभी गलत देखें ↓</div>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => openResultReview('skipped', 'All')}
-                  aria-pressed={activeResultTab === 'skipped' && resultSubjectFilter === 'All'}
-                  style={{
-                    background: activeResultTab === 'skipped' && resultSubjectFilter === 'All' ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.08)',
-                    padding: '12px',
-                    borderRadius: '10px',
-                    border: activeResultTab === 'skipped' && resultSubjectFilter === 'All' ? '2px solid #cbd5e1' : '1px solid rgba(255,255,255,0.14)',
-                    color: '#ffffff',
-                    cursor: 'pointer',
-                    textAlign: 'center',
-                    transition: 'all 0.15s ease'
-                  }}
-                >
-                  <div style={{ fontSize: '0.75rem', opacity: 0.85 }}>Skipped</div>
-                  <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>{testResults.skipped}</div>
-                  <div style={{ fontSize: '0.68rem', marginTop: '3px', opacity: 0.85 }}>छोड़े गए देखें ↓</div>
-                </button>
+                {selectedPattern.requireFifthOptionForSkip ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openResultReview('blank_penalty', 'All')}
+                      aria-pressed={activeResultTab === 'blank_penalty' && resultSubjectFilter === 'All'}
+                      style={{
+                        background: activeResultTab === 'blank_penalty' && resultSubjectFilter === 'All' ? 'rgba(249, 115, 22, 0.36)' : 'rgba(249, 115, 22, 0.2)',
+                        padding: '12px',
+                        borderRadius: '10px',
+                        border: activeResultTab === 'blank_penalty' && resultSubjectFilter === 'All' ? '2px solid #fdba74' : '1px solid rgba(253, 186, 116, 0.45)',
+                        color: '#ffedd5',
+                        cursor: 'pointer',
+                        textAlign: 'center',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <div style={{ fontSize: '0.75rem' }}>No {skipOptionKey} (-{blankNegLabel})</div>
+                      <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>{testResults.blankPenalty}</div>
+                      <div style={{ fontSize: '0.68rem', marginTop: '3px', opacity: 0.9 }}>-{formatQuizMark(testResults.blankPenaltyTotal)} अंक ↓</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openResultReview('skipped', 'All')}
+                      aria-pressed={activeResultTab === 'skipped' && resultSubjectFilter === 'All'}
+                      style={{
+                        background: activeResultTab === 'skipped' && resultSubjectFilter === 'All' ? 'rgba(14, 165, 233, 0.3)' : 'rgba(14, 165, 233, 0.16)',
+                        padding: '12px',
+                        borderRadius: '10px',
+                        border: activeResultTab === 'skipped' && resultSubjectFilter === 'All' ? '2px solid #7dd3fc' : '1px solid rgba(125, 211, 252, 0.4)',
+                        color: '#e0f2fe',
+                        cursor: 'pointer',
+                        textAlign: 'center',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <div style={{ fontSize: '0.75rem' }}>Option {skipOptionKey} (0)</div>
+                      <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>{testResults.safeSkipped}</div>
+                      <div style={{ fontSize: '0.68rem', marginTop: '3px', opacity: 0.9 }}>Safe Skip ↓</div>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openResultReview('skipped', 'All')}
+                    aria-pressed={activeResultTab === 'skipped' && resultSubjectFilter === 'All'}
+                    style={{
+                      background: activeResultTab === 'skipped' && resultSubjectFilter === 'All' ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.08)',
+                      padding: '12px',
+                      borderRadius: '10px',
+                      border: activeResultTab === 'skipped' && resultSubjectFilter === 'All' ? '2px solid #cbd5e1' : '1px solid rgba(255,255,255,0.14)',
+                      color: '#ffffff',
+                      cursor: 'pointer',
+                      textAlign: 'center',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    <div style={{ fontSize: '0.75rem', opacity: 0.85 }}>Skipped</div>
+                    <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>{testResults.skipped}</div>
+                    <div style={{ fontSize: '0.68rem', marginTop: '3px', opacity: 0.85 }}>छोड़े गए देखें ↓</div>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -3286,6 +3505,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
               const filteredIncorrect = testResults.incorrectList.filter(subjectFilterMatch);
               const filteredCorrect = testResults.correctList.filter(subjectFilterMatch);
               const filteredSkipped = testResults.skippedList.filter(subjectFilterMatch);
+              const filteredBlankPenalty = testResults.blankPenaltyList.filter(subjectFilterMatch);
               const filteredAll = testResults.reviewedQuestions.filter(subjectFilterMatch);
               const filteredAttemptedCount = filteredIncorrect.length + filteredCorrect.length;
 
@@ -3293,7 +3513,12 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 { id: 'attempted', label: 'सही और गलत एक साथ (Correct & Wrong)', count: filteredAttemptedCount, accent: '#2563eb' },
                 { id: 'incorrect', label: 'केवल गलत (Wrong)', count: filteredIncorrect.length, accent: '#dc2626' },
                 { id: 'correct', label: 'केवल सही (Correct)', count: filteredCorrect.length, accent: '#16a34a' },
-                { id: 'skipped', label: 'छोड़े गए (Skipped)', count: filteredSkipped.length, accent: '#475569' },
+                ...(selectedPattern.requireFifthOptionForSkip || filteredBlankPenalty.length > 0
+                  ? [
+                      { id: 'blank_penalty' as ResultReviewTab, label: `बिना ${skipOptionKey} (Penalty -${blankNegLabel})`, count: filteredBlankPenalty.length, accent: '#ea580c' },
+                      { id: 'skipped' as ResultReviewTab, label: `विकल्प ${skipOptionKey} (0 अंक)`, count: filteredSkipped.length, accent: '#0284c7' }
+                    ]
+                  : [{ id: 'skipped' as ResultReviewTab, label: 'छोड़े गए (Skipped)', count: filteredSkipped.length, accent: '#475569' }]),
                 { id: 'all', label: 'सभी प्रश्न (All)', count: filteredAll.length, accent: '#0f172a' },
               ];
 
@@ -3346,11 +3571,73 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                   <div
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
                       gap: '12px',
                       marginBottom: '16px'
                     }}
                   >
+                    {(selectedPattern.requireFifthOptionForSkip || filteredBlankPenalty.length > 0) && (
+                      <div
+                        style={{
+                          backgroundColor: '#fff7ed',
+                          border: '1px solid #fdba74',
+                          borderRadius: '10px',
+                          padding: '12px 14px'
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '8px' }}>
+                          <span style={{ fontSize: '0.86rem', fontWeight: 700, color: '#9a3412', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <AlertCircle size={16} /> बिना {skipOptionKey} छोड़े (-{blankNegLabel}): {filteredBlankPenalty.length}
+                          </span>
+                          {filteredBlankPenalty.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => openResultReview('blank_penalty', resultSubjectFilter, false)}
+                              style={{
+                                background: '#ffffff',
+                                border: '1px solid #fb923c',
+                                color: '#c2410c',
+                                fontSize: '0.74rem',
+                                fontWeight: 700,
+                                padding: '3px 9px',
+                                borderRadius: '6px',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              सब देखें
+                            </button>
+                          )}
+                        </div>
+                        {filteredBlankPenalty.length > 0 ? (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                            {filteredBlankPenalty.map(item => (
+                              <button
+                                key={`chip-blank-${item.qNumber}`}
+                                type="button"
+                                onClick={() => {
+                                  setResultReviewTab('blank_penalty');
+                                  setTimeout(() => scrollToReviewedQuestion(item.qNumber), 50);
+                                }}
+                                style={{
+                                  padding: '3px 9px',
+                                  borderRadius: '6px',
+                                  border: '1px solid #fb923c',
+                                  backgroundColor: '#ffffff',
+                                  color: '#c2410c',
+                                  fontSize: '0.78rem',
+                                  fontWeight: 700,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                Q.{item.qNumber}
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: '0.8rem', color: '#9a3412' }}>शाबाश! बिना {skipOptionKey} कोई प्रश्न नहीं छूटा (0 Penalty)।</div>
+                        )}
+                      </div>
+                    )}
                     {/* Wrong Questions Summary Box */}
                     <div
                       style={{
@@ -3731,6 +4018,18 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                       )
                     )}
 
+                    {activeResultTab === 'blank_penalty' && (
+                      filteredBlankPenalty.length > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                          {filteredBlankPenalty.map(renderResultQuestionCard)}
+                        </div>
+                      ) : (
+                        <div style={{ textAlign: 'center', padding: '24px', borderRadius: '10px', backgroundColor: '#f0fdf4', color: '#166534', fontWeight: 700 }}>
+                          👏 बढ़िया! बिना विकल्प {skipOptionKey} के कोई भी प्रश्न नहीं छोड़ा गया (0 Blank Penalty)।
+                        </div>
+                      )
+                    )}
+
                     {activeResultTab === 'skipped' && (
                       filteredSkipped.length > 0 ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -3738,7 +4037,9 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                         </div>
                       ) : (
                         <div style={{ textAlign: 'center', padding: '24px', borderRadius: '10px', backgroundColor: '#f0fdf4', color: '#166534', fontWeight: 700 }}>
-                          👏 आपने सभी प्रश्न हल किए हैं (0 Skipped)!
+                          {selectedPattern.requireFifthOptionForSkip
+                            ? `विकल्प ${skipOptionKey} (अनुत्तरित) वाला कोई प्रश्न नहीं है।`
+                            : '👏 आपने सभी प्रश्न हल किए हैं (0 Skipped)!'}
                         </div>
                       )
                     )}

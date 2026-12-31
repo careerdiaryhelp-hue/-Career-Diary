@@ -1,3 +1,12 @@
+import {
+  DEFAULT_FIFTH_OPTION_KEY,
+  DEFAULT_FIFTH_OPTION_LABEL,
+  OPTION_LETTERS,
+  normalizeOptionKey,
+  normalizeOptionsMapWithFifth,
+  questionsHaveFifthOption
+} from './quizPattern';
+
 export interface ParsedQuestion {
   id: string;
   topic: string;
@@ -26,32 +35,7 @@ export interface ParsedQuestion {
 }
 
 function normalizeQuizOptionsMap(rawOpts: any): { A: string; B: string; C: string; D: string; [key: string]: string } {
-  const opts: { A: string; B: string; C: string; D: string; [key: string]: string } = {
-    A: '',
-    B: '',
-    C: '',
-    D: ''
-  };
-  if (Array.isArray(rawOpts)) {
-    rawOpts.forEach((item: any, oIdx: number) => {
-      if (typeof item === 'string') {
-        const l = ['A', 'B', 'C', 'D'][oIdx] || String(oIdx + 1);
-        opts[l] = item.trim();
-      } else if (item && typeof item === 'object') {
-        let l = String(item.label || item.key || item.opt || ['A', 'B', 'C', 'D'][oIdx] || 'A').trim().toUpperCase();
-        const m = l.match(/^\(?([A-D])\)?\.?$/);
-        if (m) l = m[1];
-        opts[l] = String(item.text ?? item.value ?? item.option ?? '').trim();
-      }
-    });
-  } else if (rawOpts && typeof rawOpts === 'object') {
-    const hasZeroKey = '0' in rawOpts;
-    opts.A = String(rawOpts.A ?? rawOpts.a ?? rawOpts[0] ?? (!hasZeroKey ? rawOpts['1'] : '') ?? '').trim();
-    opts.B = String(rawOpts.B ?? rawOpts.b ?? rawOpts[1] ?? (!hasZeroKey ? rawOpts['2'] : '') ?? '').trim();
-    opts.C = String(rawOpts.C ?? rawOpts.c ?? rawOpts[2] ?? (!hasZeroKey ? rawOpts['3'] : '') ?? '').trim();
-    opts.D = String(rawOpts.D ?? rawOpts.d ?? rawOpts[3] ?? (!hasZeroKey ? rawOpts['4'] : '') ?? '').trim();
-  }
-  return opts;
+  return normalizeOptionsMapWithFifth(rawOpts);
 }
 
 export interface ParseQuizOptions {
@@ -65,6 +49,11 @@ export interface ParseQuizOptions {
   defaultYear?: string;
   defaultShift?: string;
   defaultTopic?: string;
+  defaultOptionCount?: 4 | 5;
+  defaultRequireFifthOptionForSkip?: boolean;
+  defaultUnattemptedOption?: string;
+  defaultUnattemptedOptionLabel?: string;
+  defaultUnattemptedNegativeMarks?: number;
 }
 
 export interface ParsedQuizResult {
@@ -78,6 +67,12 @@ export interface ParsedQuizResult {
   durationMinutes: number;
   marksPerQuestion: number;
   negativeMarks: number;
+  optionCount: 4 | 5;
+  requireFifthOptionForSkip: boolean;
+  unattemptedOption: string;
+  unattemptedOptionLabel: string;
+  unattemptedNegativeMarks: number;
+  hasExplicitFifthOptionRule?: boolean;
   totalQuestions: number;
   description: string;
   slug: string;
@@ -384,6 +379,56 @@ export function parseQuizJson(
     ? Math.abs(Number(parsedWrong))
     : defaultNeg;
 
+  const rawUnattemptedPenalty =
+    raw.marking?.unattempted ??
+    raw.marking?.blank ??
+    raw.marking?.unanswered ??
+    raw.marking?.skipped ??
+    raw.unattemptedNegativeMarks ??
+    raw.unattempted_negative_marks ??
+    raw.unanswered_negative_marks ??
+    raw.blank_penalty ??
+    raw.no_fifth_option_penalty;
+  const hasExplicitUnattemptedPenalty =
+    rawUnattemptedPenalty !== undefined &&
+    rawUnattemptedPenalty !== null &&
+    rawUnattemptedPenalty !== '' &&
+    !Number.isNaN(Number(rawUnattemptedPenalty));
+  const explicitRequireRaw =
+    raw.requireFifthOptionForSkip ??
+    raw.require_fifth_option ??
+    raw.requireFifthOption ??
+    raw.fifth_option_mandatory ??
+    raw.mandatory_fifth_option ??
+    raw.unattempted_option_required ??
+    raw.fifth_option_rule;
+  const hasExplicitFifthOptionRule =
+    explicitRequireRaw !== undefined && explicitRequireRaw !== null ||
+    (hasExplicitUnattemptedPenalty && Math.abs(Number(rawUnattemptedPenalty)) > 0);
+  const requireFifthOptionForSkip = explicitRequireRaw !== undefined && explicitRequireRaw !== null
+    ? Boolean(explicitRequireRaw)
+    : (hasExplicitUnattemptedPenalty && Math.abs(Number(rawUnattemptedPenalty)) > 0
+        ? true
+        : Boolean(options?.defaultRequireFifthOptionForSkip));
+
+  const unattemptedOption = normalizeOptionKey(
+    raw.unattemptedOption ?? raw.unattempted_option ?? raw.skip_option ?? options?.defaultUnattemptedOption ?? DEFAULT_FIFTH_OPTION_KEY,
+    DEFAULT_FIFTH_OPTION_KEY
+  );
+  const unattemptedOptionLabel = String(
+    raw.unattemptedOptionLabel ??
+    raw.unattempted_option_label ??
+    raw.fifth_option_label ??
+    raw.not_attempted_label ??
+    options?.defaultUnattemptedOptionLabel ??
+    DEFAULT_FIFTH_OPTION_LABEL
+  ).trim() || DEFAULT_FIFTH_OPTION_LABEL;
+
+  const defaultUnattemptedNeg = options?.defaultUnattemptedNegativeMarks ?? neg;
+  const unattemptedNegativeMarks = requireFifthOptionForSkip
+    ? (hasExplicitUnattemptedPenalty ? Math.abs(Number(rawUnattemptedPenalty)) : Math.abs(Number(defaultUnattemptedNeg)))
+    : 0;
+
   const totalQ = rawQuestions.length > 0
     ? rawQuestions.length
     : (Number(raw.total_questions || raw.totalQuestions) || (mode === 'test-series' ? 150 : 50));
@@ -403,14 +448,14 @@ export function parseQuizJson(
     const rawOptsEn = q.options_en || q.optionsEn;
     const rawOptsHi = q.options_hi || q.optionsHi;
 
-    // 2. Determine Correct Answer (Single uppercase letter A, B, C, D)
+    // 2. Determine Correct Answer (Single uppercase letter A, B, C, D, or E)
     const rawAnsVal = q.correct ?? q.correct_option ?? q.correctOption ?? q.correct_answer ?? q.answer ?? q.ans ?? q.ans_key;
     let correct = 'A';
     if (typeof rawAnsVal === 'number') {
-      correct = ['A', 'B', 'C', 'D'][rawAnsVal] || 'A';
+      correct = OPTION_LETTERS[rawAnsVal] || 'A';
     } else if (rawAnsVal !== undefined && rawAnsVal !== null && String(rawAnsVal).trim()) {
       const ansStr = String(rawAnsVal).trim();
-      const letterMatch = ansStr.match(/^(?:option|opt)?\s*\(?([A-D])\)?\.?$/i);
+      const letterMatch = ansStr.match(/^(?:option|opt)?\s*\(?([A-E])\)?\.?$/i);
       if (letterMatch) {
         correct = letterMatch[1].toUpperCase();
       } else {
@@ -501,12 +546,22 @@ export function parseQuizJson(
     }
   });
 
+  const rawOptionCount = Number(raw.optionCount ?? raw.option_count ?? raw.options_count);
+  const detectedFifthInQuestions = questionsHaveFifthOption(parsedQuestions, unattemptedOption);
+  const optionCount: 4 | 5 =
+    requireFifthOptionForSkip || rawOptionCount === 5 || detectedFifthInQuestions || options?.defaultOptionCount === 5
+      ? 5
+      : 4;
+
   const totalImagesCount = questionImagesCount + solutionImagesCount;
+  const fifthDescSuffix = requireFifthOptionForSkip
+    ? ` • 5 Options (${unattemptedOption} = Not Attempted, Blank: -${unattemptedNegativeMarks})`
+    : (optionCount === 5 ? ' • 5 Options (A-E)' : '');
   const defaultDesc = mode === 'test-series'
-    ? `${parsedQuestions.length} Questions • Full Syllabus • Negative Marking • Official Pattern & Detailed Solution`
+    ? `${parsedQuestions.length} Questions • Full Syllabus • Negative Marking${fifthDescSuffix} • Official Pattern & Detailed Solution`
     : mode === 'pyq'
-      ? `${parsedQuestions.length} Questions • Official PYQ Solved Paper (+${marks} / -${neg}) • Detailed Solutions & Timer`
-      : `${parsedQuestions.length} MCQs • ${duration} Min Live Test (+${marks} / -${neg}) • Detailed Solutions`;
+      ? `${parsedQuestions.length} Questions • Official PYQ Solved Paper (+${marks} / -${neg})${fifthDescSuffix} • Detailed Solutions & Timer`
+      : `${parsedQuestions.length} MCQs • ${duration} Min Live Test (+${marks} / -${neg})${fifthDescSuffix} • Detailed Solutions`;
   const description = raw.description || raw.subtitle || defaultDesc;
 
   return {
@@ -520,6 +575,12 @@ export function parseQuizJson(
     durationMinutes: duration,
     marksPerQuestion: marks,
     negativeMarks: neg,
+    optionCount,
+    requireFifthOptionForSkip,
+    unattemptedOption,
+    unattemptedOptionLabel,
+    unattemptedNegativeMarks,
+    hasExplicitFifthOptionRule,
     totalQuestions: parsedQuestions.length,
     description,
     slug,

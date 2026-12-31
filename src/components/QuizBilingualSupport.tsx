@@ -17,15 +17,23 @@ import {
   loadQuizTranslationCache,
   saveQuizTranslationCache
 } from '../utils/bilingualQuiz';
+import {
+  DEFAULT_FIFTH_OPTION_KEY,
+  resolveQuizPattern,
+  evaluateQuestionAttempt,
+  formatQuizMark,
+  isOptionSafeSkip
+} from '../utils/quizPattern';
 
-export type QuizResultReviewTab = 'attempted' | 'incorrect' | 'correct' | 'skipped' | 'all';
+export type QuizResultReviewTab = 'attempted' | 'incorrect' | 'correct' | 'skipped' | 'blank_penalty' | 'all';
 
 export interface QuizReviewedItem {
   question: BilingualQuestionLike;
   qNumber: number;
   userAns: string;
   correctAns: string;
-  status: 'correct' | 'incorrect' | 'skipped';
+  status: 'correct' | 'incorrect' | 'skipped' | 'blank_penalty';
+  isSafeSkipOption?: boolean;
 }
 
 export function useQuizBilingual() {
@@ -459,7 +467,11 @@ export function QuizResultReviewSection({
   renderMediaOption,
   getQuestionImages,
   getSolutionImages,
-  accentColor = '#2563eb'
+  accentColor = '#2563eb',
+  optionCount,
+  requireFifthOptionForSkip = false,
+  unattemptedOption = DEFAULT_FIFTH_OPTION_KEY,
+  unattemptedNegativeMarks
 }: {
   questions: BilingualQuestionLike[];
   selectedAnswers: { [qId: string]: string };
@@ -480,15 +492,33 @@ export function QuizResultReviewSection({
   getQuestionImages: (q: any) => string[];
   getSolutionImages: (q: any) => string[];
   accentColor?: string;
+  optionCount?: number;
+  requireFifthOptionForSkip?: boolean;
+  unattemptedOption?: string;
+  unattemptedNegativeMarks?: number;
 }) {
   const [wrongGroupOpen, setWrongGroupOpen] = useState(true);
   const [correctGroupOpen, setCorrectGroupOpen] = useState(true);
   const tabRefs = useRef<{ [key in QuizResultReviewTab]?: HTMLButtonElement | null }>({});
 
+  const pattern = resolveQuizPattern(
+    {
+      optionCount,
+      requireFifthOptionForSkip,
+      unattemptedOption,
+      unattemptedNegativeMarks,
+      negativeMarks
+    },
+    questions
+  );
+  const skipKey = pattern.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY;
+  const blankNegLabel = formatQuizMark(pattern.unattemptedNegativeMarks);
+
   const reviewedItems: QuizReviewedItem[] = [];
   const correctList: QuizReviewedItem[] = [];
   const incorrectList: QuizReviewedItem[] = [];
   const skippedList: QuizReviewedItem[] = [];
+  const blankPenaltyList: QuizReviewedItem[] = [];
   const topicSet = new Set<string>();
 
   questions.forEach((q, idx) => {
@@ -498,21 +528,20 @@ export function QuizResultReviewSection({
     const userAns = rawUserAns ? rawUserAns.trim().toUpperCase() : '';
     const correctAns = String(q.correct_answer || '').trim().toUpperCase();
 
-    let status: 'correct' | 'incorrect' | 'skipped' = 'skipped';
-    if (!userAns) status = 'skipped';
-    else if (userAns === correctAns) status = 'correct';
-    else status = 'incorrect';
+    const evalRes = evaluateQuestionAttempt(userAns, correctAns, marksPerQuestion, negativeMarks, pattern);
 
     const item: QuizReviewedItem = {
       question: q,
       qNumber: idx + 1,
       userAns,
       correctAns,
-      status
+      status: evalRes.status,
+      isSafeSkipOption: evalRes.isSafeSkipOption
     };
     reviewedItems.push(item);
-    if (status === 'correct') correctList.push(item);
-    else if (status === 'incorrect') incorrectList.push(item);
+    if (evalRes.status === 'correct') correctList.push(item);
+    else if (evalRes.status === 'incorrect') incorrectList.push(item);
+    else if (evalRes.status === 'blank_penalty') blankPenaltyList.push(item);
     else skippedList.push(item);
   });
 
@@ -526,17 +555,33 @@ export function QuizResultReviewSection({
   const filteredIncorrect = incorrectList.filter(subjectMatch);
   const filteredCorrect = correctList.filter(subjectMatch);
   const filteredSkipped = skippedList.filter(subjectMatch);
+  const filteredBlankPenalty = blankPenaltyList.filter(subjectMatch);
   const filteredAll = reviewedItems.filter(subjectMatch);
   const filteredAttemptedCount = filteredIncorrect.length + filteredCorrect.length;
 
-  const posLabel = Number.isInteger(marksPerQuestion) ? String(marksPerQuestion) : marksPerQuestion.toFixed(2);
-  const negLabel = Number.isInteger(negativeMarks) ? String(negativeMarks) : negativeMarks.toFixed(2);
+  const posLabel = formatQuizMark(marksPerQuestion);
+  const negLabel = formatQuizMark(negativeMarks);
 
   const tabConfigs: { id: QuizResultReviewTab; label: string; count: number; accent: string }[] = [
     { id: 'attempted', label: 'सही और गलत एक साथ (Correct & Wrong)', count: filteredAttemptedCount, accent: accentColor },
     { id: 'incorrect', label: 'केवल गलत (Wrong)', count: filteredIncorrect.length, accent: '#dc2626' },
     { id: 'correct', label: 'केवल सही (Correct)', count: filteredCorrect.length, accent: '#16a34a' },
-    { id: 'skipped', label: 'छोड़े गए (Skipped)', count: filteredSkipped.length, accent: '#475569' },
+    ...(pattern.requireFifthOptionForSkip || blankPenaltyList.length > 0
+      ? [
+          {
+            id: 'blank_penalty' as QuizResultReviewTab,
+            label: `बिना ${skipKey} (Penalty -${blankNegLabel})`,
+            count: filteredBlankPenalty.length,
+            accent: '#ea580c'
+          },
+          {
+            id: 'skipped' as QuizResultReviewTab,
+            label: `विकल्प ${skipKey} (0 अंक)`,
+            count: filteredSkipped.length,
+            accent: '#0284c7'
+          }
+        ]
+      : [{ id: 'skipped' as QuizResultReviewTab, label: 'छोड़े गए (Skipped)', count: filteredSkipped.length, accent: '#475569' }]),
     { id: 'all', label: 'सभी प्रश्न (All)', count: filteredAll.length, accent: '#0f172a' }
   ];
 
@@ -561,18 +606,24 @@ export function QuizResultReviewSection({
   };
 
   const renderQuestionCard = (item: QuizReviewedItem) => {
-    const { question: q, qNumber, userAns, correctAns, status } = item;
+    const { question: q, qNumber, userAns, correctAns, status, isSafeSkipOption } = item;
     const isCorrect = status === 'correct';
     const isIncorrect = status === 'incorrect';
-    const borderColor = isCorrect ? '#86efac' : isIncorrect ? '#fca5a5' : '#e2e8f0';
-    const headerBg = isCorrect ? '#f0fdf4' : isIncorrect ? '#fef2f2' : '#f8fafc';
-    const statusBadgeBg = isCorrect ? '#dcfce7' : isIncorrect ? '#fee2e2' : '#f1f5f9';
-    const statusBadgeColor = isCorrect ? '#166534' : isIncorrect ? '#991b1b' : '#475569';
+    const isBlankPenalty = status === 'blank_penalty';
+    const isSafeSkip = status === 'skipped' && Boolean(isSafeSkipOption);
+    const borderColor = isCorrect ? '#86efac' : isIncorrect ? '#fca5a5' : isBlankPenalty ? '#fdba74' : isSafeSkip ? '#bae6fd' : '#e2e8f0';
+    const headerBg = isCorrect ? '#f0fdf4' : isIncorrect ? '#fef2f2' : isBlankPenalty ? '#fff7ed' : isSafeSkip ? '#f0f9ff' : '#f8fafc';
+    const statusBadgeBg = isCorrect ? '#dcfce7' : isIncorrect ? '#fee2e2' : isBlankPenalty ? '#ffedd5' : isSafeSkip ? '#e0f2fe' : '#f1f5f9';
+    const statusBadgeColor = isCorrect ? '#166534' : isIncorrect ? '#991b1b' : isBlankPenalty ? '#9a3412' : isSafeSkip ? '#075985' : '#475569';
     const statusBadgeText = isCorrect
       ? `सही उत्तर (+${posLabel})`
       : isIncorrect
         ? `गलत उत्तर (-${negLabel})`
-        : 'छोड़ा गया (Skipped • 0)';
+        : isBlankPenalty
+          ? `बिना ${skipKey} छोड़ा (-${blankNegLabel})`
+          : isSafeSkip
+            ? `विकल्प ${skipKey} — अनुत्तरित (0 अंक)`
+            : 'छोड़ा गया (Skipped • 0)';
     const qImgs = getQuestionImages(q);
     const sImgs = getSolutionImages(q);
 
@@ -607,7 +658,7 @@ export function QuizResultReviewSection({
               style={{
                 fontSize: '0.8rem',
                 fontWeight: 800,
-                backgroundColor: isCorrect ? '#15803d' : isIncorrect ? '#dc2626' : '#334155',
+                backgroundColor: isCorrect ? '#15803d' : isIncorrect ? '#dc2626' : isBlankPenalty ? '#ea580c' : isSafeSkip ? '#0284c7' : '#334155',
                 color: '#ffffff',
                 padding: '3px 10px',
                 borderRadius: '6px'
@@ -689,6 +740,7 @@ export function QuizResultReviewSection({
               const normKey = optKey.trim().toUpperCase();
               const isUserPick = userAns === normKey;
               const isRightOpt = correctAns === normKey;
+              const isSkipOpt = isOptionSafeSkip(normKey, pattern);
 
               let optBg = '#f8fafc';
               let optBorder = '#e2e8f0';
@@ -702,12 +754,21 @@ export function QuizResultReviewSection({
                 optColor = '#166534';
                 circleBg = '#16a34a';
                 circleColor = '#ffffff';
+              } else if (isUserPick && isSkipOpt && isSafeSkip) {
+                optBg = '#f0f9ff';
+                optBorder = '#38bdf8';
+                optColor = '#075985';
+                circleBg = '#0284c7';
+                circleColor = '#ffffff';
               } else if (isUserPick && !isRightOpt) {
                 optBg = '#fef2f2';
                 optBorder = '#f87171';
                 optColor = '#991b1b';
                 circleBg = '#dc2626';
                 circleColor = '#ffffff';
+              } else if (isSkipOpt) {
+                optBg = '#f8fafc';
+                optBorder = '#cbd5e1';
               }
 
               return (
@@ -760,12 +821,18 @@ export function QuizResultReviewSection({
                         whiteSpace: 'nowrap',
                         padding: '2px 7px',
                         borderRadius: '10px',
-                        backgroundColor: isRightOpt ? '#dcfce7' : '#fee2e2',
-                        color: isRightOpt ? '#166534' : '#991b1b',
+                        backgroundColor: isRightOpt ? '#dcfce7' : (isSkipOpt && isSafeSkip ? '#e0f2fe' : '#fee2e2'),
+                        color: isRightOpt ? '#166534' : (isSkipOpt && isSafeSkip ? '#075985' : '#991b1b'),
                         alignSelf: 'center'
                       }}
                     >
-                      {isRightOpt && isUserPick ? '✓ आपका सही उत्तर' : isRightOpt ? '✓ सही उत्तर' : '✗ आपका उत्तर'}
+                      {isRightOpt && isUserPick
+                        ? '✓ आपका सही उत्तर'
+                        : isRightOpt
+                          ? '✓ सही उत्तर'
+                          : isSkipOpt && isSafeSkip
+                            ? '✓ अनुत्तरित (0 अंक)'
+                            : '✗ आपका उत्तर'}
                     </span>
                   )}
                 </div>
@@ -790,8 +857,14 @@ export function QuizResultReviewSection({
           >
             <div>
               <span style={{ color: '#64748b', fontWeight: 600 }}>आपका उत्तर (Your Answer): </span>
-              <strong style={{ color: isCorrect ? '#16a34a' : isIncorrect ? '#dc2626' : '#64748b' }}>
-                {userAns ? `विकल्प (${userAns})` : 'छोड़ा गया (Not Attempted)'}
+              <strong style={{ color: isCorrect ? '#16a34a' : isIncorrect ? '#dc2626' : isBlankPenalty ? '#ea580c' : isSafeSkip ? '#0284c7' : '#64748b' }}>
+                {isSafeSkip
+                  ? `विकल्प (${userAns}) — अनुत्तरित (0 अंक)`
+                  : userAns
+                    ? `विकल्प (${userAns})`
+                    : isBlankPenalty
+                      ? `कुछ नहीं चुना — बिना ${skipKey} (-${blankNegLabel} अंक)`
+                      : 'छोड़ा गया (Not Attempted)'}
               </strong>
             </div>
             <div>
@@ -885,11 +958,66 @@ export function QuizResultReviewSection({
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
           gap: '12px',
           marginBottom: '16px'
         }}
       >
+        {(pattern.requireFifthOptionForSkip || filteredBlankPenalty.length > 0) && (
+          <div style={{ backgroundColor: '#fff7ed', border: '1px solid #fdba74', borderRadius: '10px', padding: '12px 14px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '8px' }}>
+              <span style={{ fontSize: '0.86rem', fontWeight: 700, color: '#9a3412', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <AlertCircle size={16} /> बिना {skipKey} छोड़े (Penalty -{blankNegLabel}): {filteredBlankPenalty.length}
+              </span>
+              {filteredBlankPenalty.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onTabChange('blank_penalty')}
+                  style={{
+                    background: '#ffffff',
+                    border: '1px solid #fb923c',
+                    color: '#c2410c',
+                    fontSize: '0.74rem',
+                    fontWeight: 700,
+                    padding: '3px 9px',
+                    borderRadius: '6px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  सब देखें
+                </button>
+              )}
+            </div>
+            {filteredBlankPenalty.length > 0 ? (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                {filteredBlankPenalty.map(item => (
+                  <button
+                    key={`chip-blank-${item.qNumber}`}
+                    type="button"
+                    onClick={() => {
+                      onTabChange('blank_penalty');
+                      setTimeout(() => scrollToReviewedQuestion(item.qNumber), 50);
+                    }}
+                    style={{
+                      padding: '3px 9px',
+                      borderRadius: '6px',
+                      border: '1px solid #fb923c',
+                      backgroundColor: '#ffffff',
+                      color: '#c2410c',
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Q.{item.qNumber}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div style={{ fontSize: '0.8rem', color: '#9a3412' }}>शाबाश! बिना {skipKey} कोई प्रश्न नहीं छूटा (0 Penalty)।</div>
+            )}
+          </div>
+        )}
         <div style={{ backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '10px', padding: '12px 14px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '8px' }}>
             <span style={{ fontSize: '0.86rem', fontWeight: 700, color: '#991b1b', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
@@ -1252,6 +1380,18 @@ export function QuizResultReviewSection({
           )
         )}
 
+        {effectiveTab === 'blank_penalty' && (
+          filteredBlankPenalty.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {filteredBlankPenalty.map(renderQuestionCard)}
+            </div>
+          ) : (
+            <div style={{ textAlign: 'center', padding: '24px', borderRadius: '10px', backgroundColor: '#f0fdf4', color: '#166534', fontWeight: 700 }}>
+              👏 बढ़िया! बिना विकल्प {skipKey} के कोई भी प्रश्न नहीं छोड़ा गया (0 Blank Penalty)।
+            </div>
+          )
+        )}
+
         {effectiveTab === 'skipped' && (
           filteredSkipped.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -1259,7 +1399,9 @@ export function QuizResultReviewSection({
             </div>
           ) : (
             <div style={{ textAlign: 'center', padding: '24px', borderRadius: '10px', backgroundColor: '#f0fdf4', color: '#166534', fontWeight: 700 }}>
-              👏 आपने सभी प्रश्न हल किए हैं (0 Skipped)!
+              {pattern.requireFifthOptionForSkip
+                ? `विकल्प ${skipKey} (अनुत्तरित) वाला कोई प्रश्न नहीं है।`
+                : '👏 आपने सभी प्रश्न हल किए हैं (0 Skipped)!'}
             </div>
           )
         )}

@@ -6,6 +6,7 @@ import Navbar from './Navbar';
 import Footer from './Footer';
 import { DisplayAd, SquareAd } from './AdSenseBanner';
 import { fetchPyqOnce, cleanJobId } from '../firebase';
+import { formatQuizMark, resolveQuizPattern } from '../utils/quizPattern';
 import {
   Calendar, Search, BookOpen, ArrowRight, Sparkles,
   CheckCircle2, Clock, Flame, Tag, HelpCircle, Award, Send, GraduationCap
@@ -30,6 +31,13 @@ interface PyqPost {
   questions?: any[];
   content?: string;
   updatedAt?: string;
+  marksPerQuestion?: number;
+  negativeMarks?: number;
+  optionCount?: number;
+  requireFifthOptionForSkip?: boolean;
+  unattemptedOption?: string;
+  unattemptedOptionLabel?: string;
+  unattemptedNegativeMarks?: number;
 }
 
 export default function PyqListingClient({ initialPosts = [] }: { initialPosts: PyqPost[] }) {
@@ -113,7 +121,7 @@ export default function PyqListingClient({ initialPosts = [] }: { initialPosts: 
     };
   }, []);
 
-  const exams = ['ALL', 'BSSC CGL', 'SSC CGL', 'Railway RRB NTPC', 'Bihar Police', 'SSC GD', 'Banking', 'State PSC'];
+  const exams = ['ALL', 'BPSC', 'BSSC CGL', 'SSC CGL', 'Railway RRB NTPC', 'Bihar Police', 'SSC GD', 'Banking', 'State PSC'];
   const years = ['ALL', '2024', '2023', '2022', '2021'];
 
   const filteredPosts = posts.filter((post) => {
@@ -280,6 +288,9 @@ export default function PyqListingClient({ initialPosts = [] }: { initialPosts: 
                   const slug = post.slug || post.id;
                   const totalQ = post.totalQuestions || (Array.isArray(post.questions) ? post.questions.length : 50);
                   const duration = post.durationMinutes || 30;
+                  const postMarks = post.marksPerQuestion !== undefined && post.marksPerQuestion !== null ? Number(post.marksPerQuestion) : 1;
+                  const postNeg = post.negativeMarks !== undefined && post.negativeMarks !== null ? Math.abs(Number(post.negativeMarks)) : 0.25;
+                  const postPattern = resolveQuizPattern({ ...post, negativeMarks: postNeg }, post.questions);
 
                   return (
                     <React.Fragment key={post.id || slug}>
@@ -365,6 +376,39 @@ export default function PyqListingClient({ initialPosts = [] }: { initialPosts: 
                             <Clock size={14} color="#0284c7" />
                             <span><strong>{duration}</strong> Minutes Timer</span>
                           </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                            <Award size={14} color="#d97706" />
+                            <span>+{formatQuizMark(postMarks)} / -{formatQuizMark(postNeg)}</span>
+                          </div>
+                          {postPattern.requireFifthOptionForSkip ? (
+                            <span
+                              style={{
+                                background: '#fff7ed',
+                                color: '#c2410c',
+                                border: '1px solid #fdba74',
+                                fontSize: '0.73rem',
+                                fontWeight: 800,
+                                padding: '2px 8px',
+                                borderRadius: '6px'
+                              }}
+                            >
+                              5 Options ({postPattern.unattemptedOption} = Not Attempted • Blank: -{formatQuizMark(postPattern.unattemptedNegativeMarks)})
+                            </span>
+                          ) : postPattern.hasFifthOption ? (
+                            <span
+                              style={{
+                                background: '#eff6ff',
+                                color: '#1d4ed8',
+                                border: '1px solid #bfdbfe',
+                                fontSize: '0.73rem',
+                                fontWeight: 700,
+                                padding: '2px 8px',
+                                borderRadius: '6px'
+                              }}
+                            >
+                              5 Options (A–E)
+                            </span>
+                          ) : null}
                         </div>
 
                         {/* Action Buttons */}

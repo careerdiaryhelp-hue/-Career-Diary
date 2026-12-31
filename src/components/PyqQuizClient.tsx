@@ -19,6 +19,15 @@ import {
   QuizResultReviewTab
 } from './QuizBilingualSupport';
 import {
+  DEFAULT_FIFTH_OPTION_KEY,
+  resolveQuizPattern,
+  normalizeOptionKey,
+  normalizeOptionsMapWithFifth,
+  ensureFifthOptionOnQuestion,
+  evaluateQuestionAttempt,
+  isOptionSafeSkip
+} from '../utils/quizPattern';
+import {
   Clock, CheckCircle2, XCircle, Award, RotateCcw, ArrowRight, ArrowLeft,
   Bookmark, Flag, HelpCircle, Check, Eye, EyeOff, Trophy, AlertTriangle,
   Flame, BookOpen, Share2, MessageCircle, Send, Copy, Calendar, Tag, User, GraduationCap
@@ -40,6 +49,11 @@ interface PyqPost {
   durationMinutes?: number;
   marksPerQuestion?: number;
   negativeMarks?: number;
+  optionCount?: number;
+  requireFifthOptionForSkip?: boolean;
+  unattemptedOption?: string;
+  unattemptedOptionLabel?: string;
+  unattemptedNegativeMarks?: number;
   totalQuestions?: number;
   isChunked?: boolean;
   chunkCount?: number;
@@ -141,33 +155,11 @@ export default function PyqQuizClient({
     };
   }, [needsFullFetch, slugOrId, postKey]);
 
-  const questions: CAQuestion[] = React.useMemo(() => {
+  const baseQuestions: CAQuestion[] = React.useMemo(() => {
     if (Array.isArray(activePost.questions) && activePost.questions.length > 0) {
       return activePost.questions.map((q: any, idx: number) => {
-        let normOpts: { A: string; B: string; C: string; D: string; [key: string]: string } = {
-          A: '',
-          B: '',
-          C: '',
-          D: ''
-        };
-        if (Array.isArray(q.options)) {
-          q.options.forEach((opt: any, oIdx: number) => {
-            const rawKey = String(opt?.label || ['A', 'B', 'C', 'D'][oIdx] || 'A').trim().toUpperCase();
-            const m = rawKey.match(/^\(?([A-D])\)?\.?$/);
-            const k = m ? m[1] : rawKey;
-            normOpts[k] = String(opt?.text ?? opt ?? '').trim();
-          });
-        } else if (q.options && typeof q.options === 'object') {
-          normOpts = {
-            A: String(q.options.A ?? q.options.a ?? ''),
-            B: String(q.options.B ?? q.options.b ?? ''),
-            C: String(q.options.C ?? q.options.c ?? ''),
-            D: String(q.options.D ?? q.options.d ?? '')
-          };
-        }
-        const rawAns = String(q.correct_answer ?? q.correct_option ?? q.correct ?? 'A').trim().toUpperCase();
-        const ansMatch = rawAns.match(/^\(?([A-D])\)?\.?$/);
-        const correctAns = ansMatch ? ansMatch[1] : rawAns;
+        const normOpts = normalizeOptionsMapWithFifth(q.options);
+        const correctAns = normalizeOptionKey(q.correct_answer ?? q.correct_option ?? q.correct ?? 'A', 'A');
 
         const qItem: CAQuestion = {
           ...q,
@@ -195,19 +187,12 @@ export default function PyqQuizClient({
         return extracted.map((q, idx) => ({
           ...q,
           id: q.id !== undefined && q.id !== null && String(q.id).trim() !== '' ? String(q.id) : String(idx + 1),
-          correct_answer: String(q.correct_answer || 'A').trim().toUpperCase()
+          correct_answer: normalizeOptionKey(q.correct_answer || 'A', 'A')
         }));
       }
     }
     return [];
   }, [activePost.questions, activePost.content]);
-
-  const totalQuestions = questions.length;
-  const durationMinutes =
-    activePost.durationMinutes && Number(activePost.durationMinutes) > 0
-      ? Number(activePost.durationMinutes)
-      : (totalQuestions > 50 ? 120 : 30);
-  const durationSeconds = durationMinutes * 60;
 
   const marksPerQuestion =
     activePost.marksPerQuestion !== undefined &&
@@ -221,6 +206,26 @@ export default function PyqQuizClient({
     !Number.isNaN(Number(activePost.negativeMarks))
       ? Math.abs(Number(activePost.negativeMarks))
       : 0.25;
+
+  const quizPattern = React.useMemo(
+    () => resolveQuizPattern({ ...activePost, negativeMarks }, baseQuestions),
+    [activePost, negativeMarks, baseQuestions]
+  );
+  const skipOptionKey = quizPattern.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY;
+  const blankNegMarkLabel = formatMark(quizPattern.unattemptedNegativeMarks);
+
+  const questions: CAQuestion[] = React.useMemo(
+    () => (quizPattern.requireFifthOptionForSkip ? baseQuestions.map(q => ensureFifthOptionOnQuestion(q, quizPattern)) : baseQuestions),
+    [baseQuestions, quizPattern]
+  );
+
+  const totalQuestions = questions.length;
+  const durationMinutes =
+    activePost.durationMinutes && Number(activePost.durationMinutes) > 0
+      ? Number(activePost.durationMinutes)
+      : (totalQuestions > 50 ? 120 : 30);
+  const durationSeconds = durationMinutes * 60;
+
   const maxScore = Number((totalQuestions * marksPerQuestion).toFixed(2));
   const posMarkLabel = formatMark(marksPerQuestion);
   const negMarkLabel = formatMark(negativeMarks);
@@ -243,7 +248,7 @@ export default function PyqQuizClient({
   const [studyAnswers, setStudyAnswers] = useState<{ [qId: string]: string }>({});
   const [revealedSolutions, setRevealedSolutions] = useState<{ [qId: string]: boolean }>({});
   const [hasSubmittedTest, setHasSubmittedTest] = useState(false);
-  const [studyStatusFilter, setStudyStatusFilter] = useState<'all' | 'correct' | 'incorrect' | 'skipped'>('all');
+  const [studyStatusFilter, setStudyStatusFilter] = useState<'all' | 'correct' | 'incorrect' | 'skipped' | 'blank_penalty'>('all');
 
   // Result states
   const [timeTakenSeconds, setTimeTakenSeconds] = useState(0);
@@ -420,25 +425,28 @@ export default function PyqQuizClient({
     }
   };
 
-  // Derive counts & score reactively from selectedAnswers & questions
+  // Derive counts & score reactively from selectedAnswers & questions (supports BPSC 5th-option blank penalty)
   let correctCount = 0;
   let incorrectCount = 0;
+  let safeSkippedCount = 0;
+  let blankPenaltyCount = 0;
+  let plainSkippedCount = 0;
   questions.forEach(q => {
-    const userAns = selectedAnswers[String(q.id)];
-    if (userAns) {
-      if (userAns.trim().toUpperCase() === String(q.correct_answer || '').trim().toUpperCase()) {
-        correctCount++;
-      } else {
-        incorrectCount++;
-      }
-    }
+    const evalRes = evaluateQuestionAttempt(selectedAnswers[String(q.id)], q.correct_answer, marksPerQuestion, negativeMarks, quizPattern);
+    if (evalRes.status === 'correct') correctCount++;
+    else if (evalRes.status === 'incorrect') incorrectCount++;
+    else if (evalRes.status === 'blank_penalty') blankPenaltyCount++;
+    else if (evalRes.isSafeSkipOption) safeSkippedCount++;
+    else plainSkippedCount++;
   });
-  const rawScore = correctCount * marksPerQuestion - incorrectCount * negativeMarks;
+  const totalSelectedCount = Object.keys(selectedAnswers).length;
+  const answeredCount = correctCount + incorrectCount;
+  const blankPenaltyTotal = quizPattern.requireFifthOptionForSkip ? blankPenaltyCount * quizPattern.unattemptedNegativeMarks : 0;
+  const rawScore = correctCount * marksPerQuestion - incorrectCount * negativeMarks - blankPenaltyTotal;
   const score = Math.max(0, Number(rawScore.toFixed(2)));
-  const answeredCount = Object.keys(selectedAnswers).length;
   const markedCount = Object.values(markedForReview).filter(Boolean).length;
   const unvisitedCount = Math.max(0, totalQuestions - Object.keys(effectiveVisitedQuestions).length);
-  const percentage = totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 0;
+  const percentage = answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : 0;
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', backgroundColor: '#f8fafc' }}>
@@ -482,7 +490,14 @@ export default function PyqQuizClient({
               <div style={{ fontSize: '0.85rem', color: '#d1fae5', display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
                 <span>📅 Date: {activePost.date || (activePost.postDate ? activePost.postDate.split('|')[0].trim() : '2026')}</span>
                 <span>⏱️ Time: {durationMinutes} Mins</span>
-                <span>📊 {totalQuestions} MCQs • +{posMarkLabel} / -{negMarkLabel}</span>
+                <span>
+                  📊 {totalQuestions} MCQs • +{posMarkLabel} / -{negMarkLabel}
+                  {quizPattern.requireFifthOptionForSkip
+                    ? ` • 5 Options (बिना ${skipOptionKey}: -${blankNegMarkLabel})`
+                    : quizPattern.hasFifthOption
+                      ? ' • 5 Options (A–E)'
+                      : ''}
+                </span>
               </div>
             </div>
 
@@ -586,6 +601,9 @@ export default function PyqQuizClient({
                     <QuizLanguageToggle quizLanguage={quizLanguage} onChange={changeQuizLanguage} compact={true} accentColor="#047857" />
                     <div style={{ fontSize: '0.82rem', color: '#64748b' }}>
                       Marks: <strong style={{ color: '#16a34a' }}>+{posMarkLabel}</strong> / <strong style={{ color: '#dc2626' }}>-{negMarkLabel}</strong>
+                      {quizPattern.requireFifthOptionForSkip && (
+                        <span> | <strong style={{ color: '#ea580c' }}>बिना {skipOptionKey}: -{blankNegMarkLabel}</strong></span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -625,6 +643,7 @@ export default function PyqQuizClient({
                   {Object.entries(currentQ.options).map(([optKey, optVal]) => {
                     if (!optVal) return null;
                     const isSelected = selectedAnswers[currentQId] === optKey;
+                    const isSkipOpt = isOptionSafeSkip(optKey, quizPattern);
 
                     return (
                       <div
@@ -635,11 +654,15 @@ export default function PyqQuizClient({
                           alignItems: 'center',
                           gap: '12px',
                           padding: '16px 18px',
-                          border: isSelected ? '2px solid #047857' : '1.5px solid #cbd5e1',
+                          border: isSelected
+                            ? (isSkipOpt ? '2px solid #0284c7' : '2px solid #047857')
+                            : (isSkipOpt ? '1.5px dashed #38bdf8' : '1.5px solid #cbd5e1'),
                           borderRadius: '12px',
-                          background: isSelected ? '#ecfdf5' : '#ffffff',
+                          background: isSelected
+                            ? (isSkipOpt ? '#f0f9ff' : '#ecfdf5')
+                            : (isSkipOpt ? '#f8fafc' : '#ffffff'),
                           cursor: 'pointer',
-                          boxShadow: isSelected ? '0 4px 12px rgba(4, 120, 87, 0.12)' : '0 1px 3px rgba(0,0,0,0.04)',
+                          boxShadow: isSelected ? (isSkipOpt ? '0 4px 12px rgba(2, 132, 199, 0.14)' : '0 4px 12px rgba(4, 120, 87, 0.12)') : '0 1px 3px rgba(0,0,0,0.04)',
                           transition: 'all 0.15s ease'
                         }}
                       >
@@ -650,8 +673,8 @@ export default function PyqQuizClient({
                             width: '32px',
                             height: '32px',
                             borderRadius: '8px',
-                            background: isSelected ? '#047857' : '#f1f5f9',
-                            color: isSelected ? '#ffffff' : '#475569',
+                            background: isSelected ? (isSkipOpt ? '#0284c7' : '#047857') : (isSkipOpt ? '#e0f2fe' : '#f1f5f9'),
+                            color: isSelected ? '#ffffff' : (isSkipOpt ? '#0369a1' : '#475569'),
                             fontWeight: 800,
                             fontSize: '0.92rem',
                             display: 'flex',
@@ -664,8 +687,9 @@ export default function PyqQuizClient({
                         </div>
                         <div
                           style={{
+                            flex: 1,
                             fontSize: '1rem',
-                            color: isSelected ? '#064e3b' : '#1e293b',
+                            color: isSelected ? (isSkipOpt ? '#075985' : '#064e3b') : '#1e293b',
                             fontWeight: isSelected ? 700 : 500,
                             lineHeight: 1.5,
                             whiteSpace: 'pre-line'
@@ -673,10 +697,45 @@ export default function PyqQuizClient({
                         >
                           {renderLocalizedQuizOption(currentQ, optKey, optVal, quizLanguage, translatedTexts, isTranslating, renderOptionContent)}
                         </div>
+                        {isSkipOpt && (
+                          <span
+                            className="notranslate"
+                            translate="no"
+                            style={{
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              padding: '3px 9px',
+                              borderRadius: '999px',
+                              background: '#e0f2fe',
+                              color: '#0369a1',
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0
+                            }}
+                          >
+                            0 अंक • सेफ़ स्किप
+                          </span>
+                        )}
                       </div>
                     );
                   })}
                 </div>
+                {quizPattern.requireFifthOptionForSkip && (
+                  <div
+                    style={{
+                      marginTop: '12px',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      background: '#fff7ed',
+                      border: '1px solid #fdba74',
+                      color: '#9a3412',
+                      fontSize: '0.8rem',
+                      fontWeight: 600,
+                      lineHeight: 1.45
+                    }}
+                  >
+                    ⚠️ नियम: यदि आप उत्तर नहीं जानते हैं, तो बिना नेगेटिव मार्किंग के छोड़ने के लिए विकल्प <strong>({skipOptionKey})</strong> अवश्य चुनें (0 अंक)। बिना {skipOptionKey} चुने प्रश्न खाली छोड़ने पर <strong>-{blankNegMarkLabel}</strong> नेगेटिव मार्क कटेगा।
+                  </div>
+                )}
 
                 {/* Bottom Navigation Buttons */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginTop: '26px', paddingTop: '18px', borderTop: '1px solid #f1f5f9' }}>
@@ -815,9 +874,15 @@ export default function PyqQuizClient({
                     <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: '#16a34a', display: 'inline-block' }}></span>
                     <span>Answered ({answeredCount})</span>
                   </div>
+                  {quizPattern.requireFifthOptionForSkip && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: '#0284c7', display: 'inline-block' }}></span>
+                      <span>Option {skipOptionKey} ({safeSkippedCount})</span>
+                    </div>
+                  )}
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: '#dc2626', display: 'inline-block' }}></span>
-                    <span>Unanswered</span>
+                    <span>{quizPattern.requireFifthOptionForSkip ? `No ${skipOptionKey} (${blankPenaltyCount})` : 'Unanswered'}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: '#7e22ce', display: 'inline-block' }}></span>
@@ -833,7 +898,9 @@ export default function PyqQuizClient({
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '8px', maxHeight: '300px', overflowY: 'auto', paddingRight: '4px' }}>
                   {questions.map((q, idx) => {
                     const qKey = String(q.id);
-                    const isAnswered = Boolean(selectedAnswers[qKey]);
+                    const picked = selectedAnswers[qKey];
+                    const isSafeSkipPicked = Boolean(picked && isOptionSafeSkip(picked, quizPattern) && String(q.correct_answer || '').trim().toUpperCase() !== skipOptionKey);
+                    const isAnswered = Boolean(picked && !isSafeSkipPicked);
                     const isMarked = Boolean(markedForReview[qKey]);
                     const isCurrent = currentIdx === idx;
                     const isVisited = Boolean(effectiveVisitedQuestions[qKey]);
@@ -846,6 +913,10 @@ export default function PyqQuizClient({
                       bg = '#16a34a';
                       col = '#ffffff';
                       border = '1px solid #15803d';
+                    } else if (isSafeSkipPicked) {
+                      bg = '#0284c7';
+                      col = '#ffffff';
+                      border = '1px solid #0369a1';
                     } else if (isMarked) {
                       bg = '#7e22ce';
                       col = '#ffffff';
@@ -957,7 +1028,12 @@ export default function PyqQuizClient({
                   { id: 'all' as const, label: `All (${totalQuestions})`, bg: '#047857' },
                   { id: 'correct' as const, label: `✅ Correct (${correctCount})`, bg: '#16a34a' },
                   { id: 'incorrect' as const, label: `❌ Wrong (${incorrectCount})`, bg: '#dc2626' },
-                  { id: 'skipped' as const, label: `⏭️ Skipped (${Math.max(0, totalQuestions - answeredCount)})`, bg: '#475569' }
+                  ...(quizPattern.requireFifthOptionForSkip
+                    ? [
+                        { id: 'blank_penalty' as const, label: `⚠️ No ${skipOptionKey} (${blankPenaltyCount})`, bg: '#ea580c' },
+                        { id: 'skipped' as const, label: `⏭️ Option ${skipOptionKey} (${safeSkippedCount})`, bg: '#0284c7' }
+                      ]
+                    : [{ id: 'skipped' as const, label: `⏭️ Skipped (${plainSkippedCount + safeSkippedCount})`, bg: '#475569' }])
                 ].map(item => (
                   <button
                     key={item.id}
@@ -984,13 +1060,18 @@ export default function PyqQuizClient({
               const qKey = String(q.id);
               const testAns = hasSubmittedTest ? selectedAnswers[qKey] : '';
               const normCorrect = String(q.correct_answer || '').trim().toUpperCase();
-              const isTestCorrect = Boolean(testAns && testAns.trim().toUpperCase() === normCorrect);
+              const testEval = evaluateQuestionAttempt(testAns, normCorrect, marksPerQuestion, negativeMarks, quizPattern);
+              const isTestCorrect = testEval.status === 'correct';
+              const isTestBlankPenalty = testEval.status === 'blank_penalty';
+              const isTestSafeSkip = testEval.status === 'skipped' && testEval.isSafeSkipOption;
               if (hasSubmittedTest && studyStatusFilter !== 'all') {
-                if (studyStatusFilter === 'correct' && !isTestCorrect) return null;
-                if (studyStatusFilter === 'incorrect' && (!testAns || isTestCorrect)) return null;
-                if (studyStatusFilter === 'skipped' && Boolean(testAns)) return null;
+                if (studyStatusFilter === 'correct' && testEval.status !== 'correct') return null;
+                if (studyStatusFilter === 'incorrect' && testEval.status !== 'incorrect') return null;
+                if (studyStatusFilter === 'blank_penalty' && testEval.status !== 'blank_penalty') return null;
+                if (studyStatusFilter === 'skipped' && testEval.status !== 'skipped') return null;
               }
               const userAns = studyAnswers[qKey];
+              const isUserSafeSkip = Boolean(userAns && isOptionSafeSkip(userAns, quizPattern) && normCorrect !== skipOptionKey);
               const isRevealed = Boolean(revealedSolutions[qKey]);
               const qImgs = getQuestionImages(q);
               const solImgs = getSolutionImages(q);
@@ -1002,7 +1083,7 @@ export default function PyqQuizClient({
                       background: '#ffffff',
                       borderRadius: '14px',
                       border: hasSubmittedTest
-                        ? `1.5px solid ${!testAns ? '#cbd5e1' : isTestCorrect ? '#86efac' : '#fca5a5'}`
+                        ? `1.5px solid ${isTestCorrect ? '#86efac' : testEval.status === 'incorrect' ? '#fca5a5' : isTestBlankPenalty ? '#fdba74' : isTestSafeSkip ? '#7dd3fc' : '#cbd5e1'}`
                         : '1.5px solid #cbd5e1',
                       padding: '22px 24px',
                       boxShadow: '0 2px 8px rgba(0,0,0,0.03)'
@@ -1026,11 +1107,19 @@ export default function PyqQuizClient({
                               fontWeight: 700,
                               padding: '3px 9px',
                               borderRadius: '6px',
-                              backgroundColor: !testAns ? '#f1f5f9' : isTestCorrect ? '#dcfce7' : '#fee2e2',
-                              color: !testAns ? '#475569' : isTestCorrect ? '#166534' : '#991b1b'
+                              backgroundColor: isTestCorrect ? '#dcfce7' : testEval.status === 'incorrect' ? '#fee2e2' : isTestBlankPenalty ? '#ffedd5' : isTestSafeSkip ? '#e0f2fe' : '#f1f5f9',
+                              color: isTestCorrect ? '#166534' : testEval.status === 'incorrect' ? '#991b1b' : isTestBlankPenalty ? '#9a3412' : isTestSafeSkip ? '#075985' : '#475569'
                             }}
                           >
-                            {!testAns ? '⏭️ Skipped' : isTestCorrect ? `✅ Correct (+${posMarkLabel})` : `❌ Wrong (-${negMarkLabel})`}
+                            {isTestCorrect
+                              ? `✅ Correct (+${posMarkLabel})`
+                              : testEval.status === 'incorrect'
+                                ? `❌ Wrong (-${negMarkLabel})`
+                                : isTestBlankPenalty
+                                  ? `⚠️ No ${skipOptionKey} (-${blankNegMarkLabel})`
+                                  : isTestSafeSkip
+                                    ? `⏭️ Option ${skipOptionKey} (0)`
+                                    : '⏭️ Skipped'}
                           </span>
                         )}
                       </div>
@@ -1069,10 +1158,11 @@ export default function PyqQuizClient({
                       {Object.entries(q.options).map(([optKey, optVal]) => {
                         if (!optVal) return null;
                         const isSelected = userAns === optKey;
-                        const isCorrect = String(q.correct_answer || '').trim().toUpperCase() === optKey.trim().toUpperCase();
+                        const isCorrect = normCorrect === optKey.trim().toUpperCase();
+                        const isSkipOpt = isOptionSafeSkip(optKey, quizPattern);
 
                         let optBg = '#ffffff';
-                        let optBorder = '1.5px solid #cbd5e1';
+                        let optBorder = isSkipOpt ? '1.5px dashed #38bdf8' : '1.5px solid #cbd5e1';
                         let optColor = '#1e293b';
 
                         if (isRevealed) {
@@ -1080,6 +1170,10 @@ export default function PyqQuizClient({
                             optBg = '#f0fdf4';
                             optBorder = '2px solid #16a34a';
                             optColor = '#15803d';
+                          } else if (isSelected && isSkipOpt && isUserSafeSkip) {
+                            optBg = '#f0f9ff';
+                            optBorder = '2px solid #0284c7';
+                            optColor = '#075985';
                           } else if (isSelected && !isCorrect) {
                             optBg = '#fef2f2';
                             optBorder = '2px solid #dc2626';
@@ -1105,12 +1199,33 @@ export default function PyqQuizClient({
                               fontWeight: isSelected || (isRevealed && isCorrect) ? 700 : 500
                             }}
                           >
-                            <span className="notranslate" translate="no" style={{ width: '26px', height: '26px', borderRadius: '6px', background: isRevealed && isCorrect ? '#16a34a' : '#f1f5f9', color: isRevealed && isCorrect ? '#ffffff' : '#475569', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.82rem', fontWeight: 800 }}>
+                            <span
+                              className="notranslate"
+                              translate="no"
+                              style={{
+                                width: '26px',
+                                height: '26px',
+                                borderRadius: '6px',
+                                background: isRevealed && isCorrect ? '#16a34a' : (isRevealed && isSelected && isSkipOpt && isUserSafeSkip ? '#0284c7' : isSkipOpt ? '#e0f2fe' : '#f1f5f9'),
+                                color: isRevealed && (isCorrect || (isSelected && isSkipOpt && isUserSafeSkip)) ? '#ffffff' : (isSkipOpt ? '#0369a1' : '#475569'),
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontSize: '0.82rem',
+                                fontWeight: 800,
+                                flexShrink: 0
+                              }}
+                            >
                               {optKey}
                             </span>
-                            <span style={{ whiteSpace: 'pre-line' }}>
+                            <span style={{ whiteSpace: 'pre-line', flex: 1 }}>
                               {renderLocalizedQuizOption(q, optKey, optVal, quizLanguage, translatedTexts, isTranslating, renderOptionContent)}
                             </span>
+                            {isSkipOpt && (
+                              <span className="notranslate" translate="no" style={{ fontSize: '0.68rem', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', background: '#e0f2fe', color: '#0369a1', whiteSpace: 'nowrap' }}>
+                                0 अंक
+                              </span>
+                            )}
                           </div>
                         );
                       })}
@@ -1127,6 +1242,11 @@ export default function PyqQuizClient({
                           marginTop: '12px'
                         }}
                       >
+                        {isUserSafeSkip && (
+                          <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0369a1', background: '#e0f2fe', padding: '5px 10px', borderRadius: '6px', marginBottom: '8px', display: 'inline-block' }}>
+                            ⏭️ आपने विकल्प ({skipOptionKey}) अनुत्तरित चुना — 0 अंक (कोई नेगेटिव मार्किंग नहीं)
+                          </div>
+                        )}
                         <div style={{ fontWeight: 800, color: '#064e3b', marginBottom: '6px', fontSize: '0.92rem' }}>
                           ✅ Correct Answer: Option ({q.correct_answer})
                         </div>
@@ -1236,15 +1356,38 @@ export default function PyqQuizClient({
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#f87171', marginTop: '4px' }}>{incorrectCount}</div>
                   <div style={{ fontSize: '0.68rem', color: '#fca5a5', marginTop: '3px' }}>सभी गलत देखें ↓</div>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => openResultReview('skipped')}
-                  style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1px solid rgba(255,255,255,0.2)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
-                >
-                  <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>SKIPPED</div>
-                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#93c5fd', marginTop: '4px' }}>{Math.max(0, totalQuestions - answeredCount)}</div>
-                  <div style={{ fontSize: '0.68rem', color: '#e2e8f0', marginTop: '3px' }}>Time: {formatTimer(timeTakenSeconds)}</div>
-                </button>
+                {quizPattern.requireFifthOptionForSkip ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openResultReview('blank_penalty')}
+                      style={{ background: 'rgba(249, 115, 22, 0.28)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1.5px solid rgba(253, 186, 116, 0.65)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                    >
+                      <div style={{ fontSize: '0.78rem', color: '#ffedd5', fontWeight: 700 }}>NO {skipOptionKey} (-{blankNegMarkLabel})</div>
+                      <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#fdba74', marginTop: '4px' }}>{blankPenaltyCount}</div>
+                      <div style={{ fontSize: '0.68rem', color: '#ffedd5', marginTop: '3px' }}>Penalty: -{formatMark(blankPenaltyTotal)} ↓</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openResultReview('skipped')}
+                      style={{ background: 'rgba(14, 165, 233, 0.22)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1px solid rgba(125, 211, 252, 0.5)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                    >
+                      <div style={{ fontSize: '0.78rem', color: '#e0f2fe', fontWeight: 700 }}>OPTION {skipOptionKey} (0)</div>
+                      <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#7dd3fc', marginTop: '4px' }}>{safeSkippedCount}</div>
+                      <div style={{ fontSize: '0.68rem', color: '#e0f2fe', marginTop: '3px' }}>Safe Skip • {formatTimer(timeTakenSeconds)}</div>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openResultReview('skipped')}
+                    style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1px solid rgba(255,255,255,0.2)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                  >
+                    <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>SKIPPED</div>
+                    <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#93c5fd', marginTop: '4px' }}>{Math.max(0, totalQuestions - totalSelectedCount)}</div>
+                    <div style={{ fontSize: '0.68rem', color: '#e2e8f0', marginTop: '3px' }}>Time: {formatTimer(timeTakenSeconds)}</div>
+                  </button>
+                )}
               </div>
 
               <div style={{ marginTop: '24px', display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'center' }}>
@@ -1324,6 +1467,10 @@ export default function PyqQuizClient({
               getQuestionImages={getQuestionImages}
               getSolutionImages={getSolutionImages}
               accentColor="#047857"
+              optionCount={quizPattern.optionCount}
+              requireFifthOptionForSkip={quizPattern.requireFifthOptionForSkip}
+              unattemptedOption={skipOptionKey}
+              unattemptedNegativeMarks={quizPattern.unattemptedNegativeMarks}
             />
           </div>
         )}
@@ -1408,12 +1555,24 @@ export default function PyqQuizClient({
                 Are you sure you want to finish this test? Once submitted, your score and detailed solutions will be displayed.
               </p>
 
-              <div style={{ background: '#f8fafc', padding: '14px', borderRadius: '10px', marginBottom: '22px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '0.88rem' }}>
-                <div>Answered: <strong style={{ color: '#16a34a' }}>{answeredCount}</strong></div>
-                <div>Unanswered: <strong style={{ color: '#dc2626' }}>{totalQuestions - answeredCount}</strong></div>
+              <div style={{ background: '#f8fafc', padding: '14px', borderRadius: '10px', marginBottom: quizPattern.requireFifthOptionForSkip && blankPenaltyCount > 0 ? '12px' : '22px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '0.88rem' }}>
+                <div>{quizPattern.requireFifthOptionForSkip ? 'Answered (A–D)' : (quizPattern.hasFifthOption ? 'Answered (A–E)' : 'Answered')}: <strong style={{ color: '#16a34a' }}>{answeredCount}</strong></div>
+                {quizPattern.requireFifthOptionForSkip ? (
+                  <>
+                    <div>Option {skipOptionKey} (0 Marks): <strong style={{ color: '#0284c7' }}>{safeSkippedCount}</strong></div>
+                    <div>Blank / No {skipOptionKey}: <strong style={{ color: '#ea580c' }}>{blankPenaltyCount} (-{blankNegMarkLabel} each)</strong></div>
+                  </>
+                ) : (
+                  <div>Unanswered: <strong style={{ color: '#dc2626' }}>{totalQuestions - totalSelectedCount}</strong></div>
+                )}
                 <div>Marked: <strong style={{ color: '#7e22ce' }}>{markedCount}</strong></div>
                 <div>Time Left: <strong>{formatTimer(timeLeft)}</strong></div>
               </div>
+              {quizPattern.requireFifthOptionForSkip && blankPenaltyCount > 0 && (
+                <div style={{ background: '#fff7ed', border: '1.5px solid #fdba74', color: '#9a3412', borderRadius: '8px', padding: '10px 12px', fontSize: '0.82rem', fontWeight: 700, marginBottom: '18px', lineHeight: 1.45 }}>
+                  ⚠️ चेतावनी: {blankPenaltyCount} प्रश्न बिना विकल्प ({skipOptionKey}) चुने खाली हैं! अभी सबमिट करने पर -{formatMark(blankPenaltyTotal)} अंक कटेंगे।
+                </div>
+              )}
 
               <div style={{ display: 'flex', gap: '10px' }}>
                 <button

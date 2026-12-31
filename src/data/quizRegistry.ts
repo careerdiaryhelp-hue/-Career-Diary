@@ -44,6 +44,11 @@ export interface QuizSet {
   durationMinutes: number;
   marksPerQuestion: number;
   negativeMarks: number;
+  optionCount?: 4 | 5;
+  requireFifthOptionForSkip?: boolean;
+  unattemptedOption?: string;
+  unattemptedOptionLabel?: string;
+  unattemptedNegativeMarks?: number;
   totalMarks: number;
   category: string;
   badge?: string;

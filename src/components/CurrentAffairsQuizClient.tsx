@@ -19,6 +19,15 @@ import {
   QuizResultReviewTab
 } from './QuizBilingualSupport';
 import {
+  DEFAULT_FIFTH_OPTION_KEY,
+  resolveQuizPattern,
+  normalizeOptionKey,
+  normalizeOptionsMapWithFifth,
+  ensureFifthOptionOnQuestion,
+  evaluateQuestionAttempt,
+  isOptionSafeSkip
+} from '../utils/quizPattern';
+import {
   Clock, CheckCircle2, XCircle, Award, RotateCcw, ArrowRight, ArrowLeft,
   Bookmark, Flag, HelpCircle, Check, Eye, EyeOff, Trophy, AlertTriangle,
   Flame, BookOpen, Share2, MessageCircle, Send, Copy, Calendar, Tag, User, Newspaper
@@ -37,6 +46,11 @@ interface CurrentAffairsPost {
   durationMinutes?: number;
   marksPerQuestion?: number;
   negativeMarks?: number;
+  optionCount?: number;
+  requireFifthOptionForSkip?: boolean;
+  unattemptedOption?: string;
+  unattemptedOptionLabel?: string;
+  unattemptedNegativeMarks?: number;
   totalQuestions?: number;
   isChunked?: boolean;
   chunkCount?: number;
@@ -148,30 +162,8 @@ export default function CurrentAffairsQuizClient({
   const extractedQuestions = React.useMemo(() => {
     if (Array.isArray(activePost.questions) && activePost.questions.length > 0) {
       return activePost.questions.map((q: any, idx: number) => {
-        let normOpts: { A: string; B: string; C: string; D: string; [key: string]: string } = {
-          A: '',
-          B: '',
-          C: '',
-          D: ''
-        };
-        if (Array.isArray(q.options)) {
-          q.options.forEach((opt: any, oIdx: number) => {
-            const rawKey = String(opt?.label || ['A', 'B', 'C', 'D'][oIdx] || 'A').trim().toUpperCase();
-            const m = rawKey.match(/^\(?([A-D])\)?\.?$/);
-            const k = m ? m[1] : rawKey;
-            normOpts[k] = String(opt?.text ?? opt ?? '').trim();
-          });
-        } else if (q.options && typeof q.options === 'object') {
-          normOpts = {
-            A: String(q.options.A ?? q.options.a ?? ''),
-            B: String(q.options.B ?? q.options.b ?? ''),
-            C: String(q.options.C ?? q.options.c ?? ''),
-            D: String(q.options.D ?? q.options.d ?? '')
-          };
-        }
-        const rawAns = String(q.correct_answer ?? q.correct_option ?? q.correct ?? 'A').trim().toUpperCase();
-        const ansMatch = rawAns.match(/^\(?([A-D])\)?\.?$/);
-        const correctAns = ansMatch ? ansMatch[1] : rawAns;
+        const normOpts = normalizeOptionsMapWithFifth(q.options);
+        const correctAns = normalizeOptionKey(q.correct_answer ?? q.correct_option ?? q.correct ?? 'A', 'A');
 
         const qItem: CAQuestion = {
           ...q,
@@ -199,7 +191,7 @@ export default function CurrentAffairsQuizClient({
         return extracted.map((q, idx) => ({
           ...q,
           id: q.id !== undefined && q.id !== null && String(q.id).trim() !== '' ? String(q.id) : String(idx + 1),
-          correct_answer: String(q.correct_answer || 'A').trim().toUpperCase()
+          correct_answer: normalizeOptionKey(q.correct_answer || 'A', 'A')
         }));
       }
     }
@@ -207,7 +199,7 @@ export default function CurrentAffairsQuizClient({
   }, [activePost.questions, activePost.content]);
 
   // Use extracted questions if available; otherwise fallback only if no custom HTML content was provided
-  const questions: CAQuestion[] = React.useMemo(() => {
+  const baseQuestions: CAQuestion[] = React.useMemo(() => {
     if (extractedQuestions.length > 0) {
       return extractedQuestions;
     }
@@ -219,13 +211,6 @@ export default function CurrentAffairsQuizClient({
     }
     return [];
   }, [extractedQuestions, hasHtmlArticleContent, activePost.content]);
-
-  const totalQuestions = questions.length;
-  const durationMinutes =
-    activePost.durationMinutes && Number(activePost.durationMinutes) > 0
-      ? Number(activePost.durationMinutes)
-      : (totalQuestions <= 15 ? 10 : (totalQuestions <= 30 ? 20 : 30));
-  const durationSeconds = durationMinutes * 60;
 
   const marksPerQuestion =
     activePost.marksPerQuestion !== undefined &&
@@ -239,6 +224,26 @@ export default function CurrentAffairsQuizClient({
     !Number.isNaN(Number(activePost.negativeMarks))
       ? Math.abs(Number(activePost.negativeMarks))
       : 0.25;
+
+  const quizPattern = React.useMemo(
+    () => resolveQuizPattern({ ...activePost, negativeMarks }, baseQuestions),
+    [activePost, negativeMarks, baseQuestions]
+  );
+  const skipOptionKey = quizPattern.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY;
+  const blankNegMarkLabel = formatMark(quizPattern.unattemptedNegativeMarks);
+
+  const questions: CAQuestion[] = React.useMemo(
+    () => (quizPattern.requireFifthOptionForSkip ? baseQuestions.map(q => ensureFifthOptionOnQuestion(q, quizPattern)) : baseQuestions),
+    [baseQuestions, quizPattern]
+  );
+
+  const totalQuestions = questions.length;
+  const durationMinutes =
+    activePost.durationMinutes && Number(activePost.durationMinutes) > 0
+      ? Number(activePost.durationMinutes)
+      : (totalQuestions <= 15 ? 10 : (totalQuestions <= 30 ? 20 : 30));
+  const durationSeconds = durationMinutes * 60;
+
   const maxScore = Number((totalQuestions * marksPerQuestion).toFixed(2));
   const posMarkLabel = formatMark(marksPerQuestion);
   const negMarkLabel = formatMark(negativeMarks);
@@ -263,7 +268,7 @@ export default function CurrentAffairsQuizClient({
   const [studyAnswers, setStudyAnswers] = useState<{ [qId: string]: string }>({});
   const [studyRevealed, setStudyRevealed] = useState<{ [qId: string]: boolean }>({});
   const [hasSubmittedTest, setHasSubmittedTest] = useState(false);
-  const [studyStatusFilter, setStudyStatusFilter] = useState<'all' | 'correct' | 'incorrect' | 'skipped'>('all');
+  const [studyStatusFilter, setStudyStatusFilter] = useState<'all' | 'correct' | 'incorrect' | 'skipped' | 'blank_penalty'>('all');
   const [resultReviewTab, setResultReviewTab] = useState<QuizResultReviewTab | null>(null);
   const [resultSubjectFilter, setResultSubjectFilter] = useState<string>('All');
   const resultReviewRef = useRef<HTMLDivElement | null>(null);
@@ -390,26 +395,28 @@ export default function CurrentAffairsQuizClient({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Score calculations
-  const totalAttempted = Object.keys(selectedAnswers).length;
+  // Score calculations (supports BPSC 5th-option blank penalty)
   let correctCount = 0;
   let incorrectCount = 0;
+  let safeSkippedCount = 0;
+  let blankPenaltyCount = 0;
+  let plainSkippedCount = 0;
 
   questions.forEach(q => {
-    const userAns = selectedAnswers[String(q.id)];
-    if (userAns) {
-      if (userAns.trim().toUpperCase() === String(q.correct_answer || '').trim().toUpperCase()) {
-        correctCount++;
-      } else {
-        incorrectCount++;
-      }
-    }
+    const evalRes = evaluateQuestionAttempt(selectedAnswers[String(q.id)], q.correct_answer, marksPerQuestion, negativeMarks, quizPattern);
+    if (evalRes.status === 'correct') correctCount++;
+    else if (evalRes.status === 'incorrect') incorrectCount++;
+    else if (evalRes.status === 'blank_penalty') blankPenaltyCount++;
+    else if (evalRes.isSafeSkipOption) safeSkippedCount++;
+    else plainSkippedCount++;
   });
 
-  const unattemptedCount = totalQuestions - totalAttempted;
+  const totalAttempted = correctCount + incorrectCount;
+  const unattemptedCount = Math.max(0, totalQuestions - totalAttempted);
   const markedCount = Object.values(markedForReview).filter(Boolean).length;
-  const score = Math.max(0, Number((correctCount * marksPerQuestion - incorrectCount * negativeMarks).toFixed(2)));
-  const percentage = totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 0;
+  const blankPenaltyTotal = quizPattern.requireFifthOptionForSkip ? blankPenaltyCount * quizPattern.unattemptedNegativeMarks : 0;
+  const score = Math.max(0, Number((correctCount * marksPerQuestion - incorrectCount * negativeMarks - blankPenaltyTotal).toFixed(2)));
+  const percentage = totalAttempted > 0 ? Math.round((correctCount / totalAttempted) * 100) : 0;
 
   const currentQ = questions[currentIdx] || questions[0];
   const nextQ = questions[currentIdx + 1] || null;
@@ -479,7 +486,14 @@ export default function CurrentAffairsQuizClient({
                 {totalQuestions > 0 && (
                   <>
                     <span>•</span>
-                    <span>Exam Pattern: +{posMarkLabel} Mark, -{negMarkLabel} Negative</span>
+                    <span>
+                      Exam Pattern: +{posMarkLabel} Mark, -{negMarkLabel} Negative
+                      {quizPattern.requireFifthOptionForSkip
+                        ? ` • 5 Options (बिना ${skipOptionKey}: -${blankNegMarkLabel})`
+                        : quizPattern.hasFifthOption
+                          ? ' • 5 Options (A–E)'
+                          : ''}
+                    </span>
                   </>
                 )}
               </div>
@@ -607,6 +621,9 @@ export default function CurrentAffairsQuizClient({
                     <QuizLanguageToggle quizLanguage={quizLanguage} onChange={changeQuizLanguage} compact={true} accentColor="#2563eb" />
                     <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#16a34a' }}>
                       Marks: +{posMarkLabel} / -{negMarkLabel}
+                      {quizPattern.requireFifthOptionForSkip && (
+                        <span style={{ color: '#ea580c' }}> | बिना {skipOptionKey}: -{blankNegMarkLabel}</span>
+                      )}
                     </span>
                   </div>
                 </div>
@@ -645,7 +662,7 @@ export default function CurrentAffairsQuizClient({
                   </div>
                 )}
 
-                {/* 4 Clickable Options (2x2 square-like grid) */}
+                {/* 4 or 5 Clickable Options (2x2 grid, with 5th Option E spanning full width when rule is on) */}
                 <div
                   className="ca-options-grid"
                   style={{
@@ -657,20 +674,26 @@ export default function CurrentAffairsQuizClient({
                   {Object.entries(currentQ?.options || {}).map(([key, optText]) => {
                     if (!optText) return null;
                     const isSelected = selectedAnswers[currentQId] === key;
+                    const isSkipOpt = isOptionSafeSkip(key, quizPattern);
                     return (
                       <div
                         key={key}
                         onClick={() => handleSelectOptionInTest(key)}
                         style={{
+                          gridColumn: isSkipOpt ? '1 / -1' : undefined,
                           display: 'flex',
                           alignItems: 'center',
                           gap: '12px',
                           padding: '16px 18px',
                           minHeight: '70px',
                           borderRadius: '12px',
-                          border: isSelected ? '2px solid #2563eb' : '1.5px solid #cbd5e1',
-                          background: isSelected ? '#eff6ff' : '#ffffff',
-                          boxShadow: isSelected ? '0 4px 12px rgba(37, 99, 235, 0.12)' : '0 1px 3px rgba(0,0,0,0.04)',
+                          border: isSelected
+                            ? (isSkipOpt ? '2px solid #0284c7' : '2px solid #2563eb')
+                            : (isSkipOpt ? '1.5px dashed #38bdf8' : '1.5px solid #cbd5e1'),
+                          background: isSelected
+                            ? (isSkipOpt ? '#f0f9ff' : '#eff6ff')
+                            : (isSkipOpt ? '#f8fafc' : '#ffffff'),
+                          boxShadow: isSelected ? (isSkipOpt ? '0 4px 12px rgba(2, 132, 199, 0.14)' : '0 4px 12px rgba(37, 99, 235, 0.12)') : '0 1px 3px rgba(0,0,0,0.04)',
                           cursor: 'pointer',
                           transition: 'all 0.15s ease'
                         }}
@@ -688,22 +711,36 @@ export default function CurrentAffairsQuizClient({
                             fontWeight: 800,
                             fontSize: '0.98rem',
                             flexShrink: 0,
-                            background: isSelected ? '#2563eb' : '#f1f5f9',
-                            color: isSelected ? '#ffffff' : '#334155',
+                            background: isSelected ? (isSkipOpt ? '#0284c7' : '#2563eb') : (isSkipOpt ? '#e0f2fe' : '#f1f5f9'),
+                            color: isSelected ? '#ffffff' : (isSkipOpt ? '#0369a1' : '#334155'),
                             border: isSelected ? 'none' : '1.5px solid #cbd5e1'
                           }}
                         >
                           {key}
                         </div>
-                        <div style={{ fontSize: '1.02rem', color: isSelected ? '#1e3a8a' : '#1e293b', fontWeight: isSelected ? 600 : 500, lineHeight: 1.45, whiteSpace: 'pre-line' }}>
+                        <div style={{ flex: 1, fontSize: '1.02rem', color: isSelected ? (isSkipOpt ? '#075985' : '#1e3a8a') : '#1e293b', fontWeight: isSelected ? 600 : 500, lineHeight: 1.45, whiteSpace: 'pre-line' }}>
                           {currentQ
                             ? renderLocalizedQuizOption(currentQ, key, optText, quizLanguage, translatedTexts, isTranslating, renderOptionContent)
                             : renderOptionContent(optText)}
                         </div>
+                        {isSkipOpt && (
+                          <span
+                            className="notranslate"
+                            translate="no"
+                            style={{ fontSize: '0.72rem', fontWeight: 700, padding: '3px 9px', borderRadius: '999px', background: '#e0f2fe', color: '#0369a1', whiteSpace: 'nowrap', flexShrink: 0 }}
+                          >
+                            0 अंक • सेफ़ स्किप
+                          </span>
+                        )}
                       </div>
                     );
                   })}
                 </div>
+                {quizPattern.requireFifthOptionForSkip && (
+                  <div style={{ marginTop: '12px', padding: '10px 12px', borderRadius: '8px', background: '#fff7ed', border: '1px solid #fdba74', color: '#9a3412', fontSize: '0.8rem', fontWeight: 600, lineHeight: 1.45 }}>
+                    ⚠️ नियम: उत्तर न जानने पर बिना नेगेटिव के छोड़ने हेतु विकल्प <strong>({skipOptionKey})</strong> चुनें (0 अंक)। बिना {skipOptionKey} खाली छोड़ने पर <strong>-{blankNegMarkLabel}</strong> नेगेटिव मार्क कटेगा।
+                  </div>
+                )}
 
                 {/* Navigation and Action Buttons */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginTop: '26px', paddingTop: '18px', borderTop: '1px solid #f1f5f9' }}>
@@ -850,9 +887,15 @@ export default function CurrentAffairsQuizClient({
                     <div style={{ width: '12px', height: '12px', borderRadius: '3px', background: '#16a34a' }} />
                     <span>Answered ({totalAttempted})</span>
                   </div>
+                  {quizPattern.requireFifthOptionForSkip && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ width: '12px', height: '12px', borderRadius: '3px', background: '#0284c7' }} />
+                      <span>Option {skipOptionKey} ({safeSkippedCount})</span>
+                    </div>
+                  )}
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <div style={{ width: '12px', height: '12px', borderRadius: '3px', background: '#e2e8f0' }} />
-                    <span>Not Answered ({unattemptedCount})</span>
+                    <div style={{ width: '12px', height: '12px', borderRadius: '3px', background: quizPattern.requireFifthOptionForSkip ? '#ea580c' : '#e2e8f0' }} />
+                    <span>{quizPattern.requireFifthOptionForSkip ? `No ${skipOptionKey} (${blankPenaltyCount})` : `Not Answered (${unattemptedCount})`}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <div style={{ width: '12px', height: '12px', borderRadius: '3px', background: '#7e22ce' }} />
@@ -868,7 +911,9 @@ export default function CurrentAffairsQuizClient({
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '8px', maxHeight: '280px', overflowY: 'auto', paddingRight: '4px' }}>
                   {questions.map((q, idx) => {
                     const qKey = String(q.id);
-                    const isAns = Boolean(selectedAnswers[qKey]);
+                    const picked = selectedAnswers[qKey];
+                    const isSafeSkipPicked = Boolean(picked && isOptionSafeSkip(picked, quizPattern) && String(q.correct_answer || '').trim().toUpperCase() !== skipOptionKey);
+                    const isAns = Boolean(picked && !isSafeSkipPicked);
                     const isRev = Boolean(markedForReview[qKey]);
                     const isCur = currentIdx === idx;
 
@@ -880,6 +925,10 @@ export default function CurrentAffairsQuizClient({
                       bg = '#16a34a';
                       col = '#ffffff';
                       border = '1px solid #15803d';
+                    } else if (isSafeSkipPicked) {
+                      bg = '#0284c7';
+                      col = '#ffffff';
+                      border = '1px solid #0369a1';
                     } else if (isRev) {
                       bg = '#7e22ce';
                       col = '#ffffff';
@@ -983,7 +1032,12 @@ export default function CurrentAffairsQuizClient({
                   { id: 'all' as const, label: `All (${totalQuestions})`, bg: '#2563eb' },
                   { id: 'correct' as const, label: `✅ Correct (${correctCount})`, bg: '#16a34a' },
                   { id: 'incorrect' as const, label: `❌ Wrong (${incorrectCount})`, bg: '#dc2626' },
-                  { id: 'skipped' as const, label: `⏭️ Skipped (${unattemptedCount})`, bg: '#475569' }
+                  ...(quizPattern.requireFifthOptionForSkip
+                    ? [
+                        { id: 'blank_penalty' as const, label: `⚠️ No ${skipOptionKey} (${blankPenaltyCount})`, bg: '#ea580c' },
+                        { id: 'skipped' as const, label: `⏭️ Option ${skipOptionKey} (${safeSkippedCount})`, bg: '#0284c7' }
+                      ]
+                    : [{ id: 'skipped' as const, label: `⏭️ Skipped (${plainSkippedCount + safeSkippedCount})`, bg: '#475569' }])
                 ].map(item => (
                   <button
                     key={item.id}
@@ -1012,13 +1066,18 @@ export default function CurrentAffairsQuizClient({
               const sImgs = getSolutionImages(q);
               const normCorrect = String(q.correct_answer || '').trim().toUpperCase();
               const testAns = hasSubmittedTest ? selectedAnswers[qKey] : '';
-              const isTestCorrect = Boolean(testAns && testAns.trim().toUpperCase() === normCorrect);
+              const testEval = evaluateQuestionAttempt(testAns, normCorrect, marksPerQuestion, negativeMarks, quizPattern);
+              const isTestCorrect = testEval.status === 'correct';
+              const isTestBlankPenalty = testEval.status === 'blank_penalty';
+              const isTestSafeSkip = testEval.status === 'skipped' && testEval.isSafeSkipOption;
               if (hasSubmittedTest && studyStatusFilter !== 'all') {
-                if (studyStatusFilter === 'correct' && !isTestCorrect) return null;
-                if (studyStatusFilter === 'incorrect' && (!testAns || isTestCorrect)) return null;
-                if (studyStatusFilter === 'skipped' && Boolean(testAns)) return null;
+                if (studyStatusFilter === 'correct' && testEval.status !== 'correct') return null;
+                if (studyStatusFilter === 'incorrect' && testEval.status !== 'incorrect') return null;
+                if (studyStatusFilter === 'blank_penalty' && testEval.status !== 'blank_penalty') return null;
+                if (studyStatusFilter === 'skipped' && testEval.status !== 'skipped') return null;
               }
               const userOpt = studyAnswers[qKey];
+              const isUserSafeSkip = Boolean(userOpt && isOptionSafeSkip(userOpt, quizPattern) && normCorrect !== skipOptionKey);
               const isRevealed = Boolean(studyRevealed[qKey] || userOpt);
 
               return (
@@ -1029,7 +1088,7 @@ export default function CurrentAffairsQuizClient({
                       borderRadius: '14px',
                       padding: '22px 24px',
                       border: hasSubmittedTest
-                        ? `1.5px solid ${!testAns ? '#cbd5e1' : isTestCorrect ? '#86efac' : '#fca5a5'}`
+                        ? `1.5px solid ${isTestCorrect ? '#86efac' : testEval.status === 'incorrect' ? '#fca5a5' : isTestBlankPenalty ? '#fdba74' : isTestSafeSkip ? '#7dd3fc' : '#cbd5e1'}`
                         : '1.5px solid #cbd5e1',
                       boxShadow: '0 2px 6px rgba(0,0,0,0.03)'
                     }}
@@ -1052,11 +1111,19 @@ export default function CurrentAffairsQuizClient({
                               fontWeight: 700,
                               padding: '3px 9px',
                               borderRadius: '6px',
-                              backgroundColor: !testAns ? '#f1f5f9' : isTestCorrect ? '#dcfce7' : '#fee2e2',
-                              color: !testAns ? '#475569' : isTestCorrect ? '#166534' : '#991b1b'
+                              backgroundColor: isTestCorrect ? '#dcfce7' : testEval.status === 'incorrect' ? '#fee2e2' : isTestBlankPenalty ? '#ffedd5' : isTestSafeSkip ? '#e0f2fe' : '#f1f5f9',
+                              color: isTestCorrect ? '#166534' : testEval.status === 'incorrect' ? '#991b1b' : isTestBlankPenalty ? '#9a3412' : isTestSafeSkip ? '#075985' : '#475569'
                             }}
                           >
-                            {!testAns ? '⏭️ Skipped' : isTestCorrect ? `✅ Correct (+${posMarkLabel})` : `❌ Wrong (-${negMarkLabel})`}
+                            {isTestCorrect
+                              ? `✅ Correct (+${posMarkLabel})`
+                              : testEval.status === 'incorrect'
+                                ? `❌ Wrong (-${negMarkLabel})`
+                                : isTestBlankPenalty
+                                  ? `⚠️ No ${skipOptionKey} (-${blankNegMarkLabel})`
+                                  : isTestSafeSkip
+                                    ? `⏭️ Option ${skipOptionKey} (0)`
+                                    : '⏭️ Skipped'}
                           </span>
                         )}
                       </div>
@@ -1120,9 +1187,10 @@ export default function CurrentAffairsQuizClient({
                         const normKey = key.trim().toUpperCase();
                         const isUserChoice = userOpt === key;
                         const isRightAns = normCorrect === normKey;
+                        const isSkipOpt = isOptionSafeSkip(normKey, quizPattern);
 
-                        let bg = '#ffffff';
-                        let border = '1.5px solid #cbd5e1';
+                        let bg = isSkipOpt ? '#f8fafc' : '#ffffff';
+                        let border = isSkipOpt ? '1.5px dashed #38bdf8' : '1.5px solid #cbd5e1';
                         let col = '#1e293b';
 
                         if (isRevealed) {
@@ -1130,6 +1198,10 @@ export default function CurrentAffairsQuizClient({
                             bg = '#dcfce7';
                             border = '2px solid #16a34a';
                             col = '#14532d';
+                          } else if (isUserChoice && isSkipOpt && isUserSafeSkip) {
+                            bg = '#f0f9ff';
+                            border = '2px solid #0284c7';
+                            col = '#075985';
                           } else if (isUserChoice) {
                             bg = '#fee2e2';
                             border = '2px solid #dc2626';
@@ -1145,6 +1217,7 @@ export default function CurrentAffairsQuizClient({
                               setStudyRevealed(prev => ({ ...prev, [qKey]: true }));
                             }}
                             style={{
+                              gridColumn: isSkipOpt ? '1 / -1' : undefined,
                               padding: '14px 16px',
                               minHeight: '62px',
                               borderRadius: '10px',
@@ -1172,18 +1245,23 @@ export default function CurrentAffairsQuizClient({
                                 fontWeight: 800,
                                 fontSize: '0.92rem',
                                 flexShrink: 0,
-                                background: isRevealed && isRightAns ? '#16a34a' : isRevealed && isUserChoice ? '#dc2626' : '#f1f5f9',
-                                color: isRevealed && (isRightAns || isUserChoice) ? '#ffffff' : '#334155',
+                                background: isRevealed && isRightAns ? '#16a34a' : isRevealed && isUserChoice ? (isSkipOpt && isUserSafeSkip ? '#0284c7' : '#dc2626') : (isSkipOpt ? '#e0f2fe' : '#f1f5f9'),
+                                color: isRevealed && (isRightAns || isUserChoice) ? '#ffffff' : (isSkipOpt ? '#0369a1' : '#334155'),
                                 border: isRevealed && (isRightAns || isUserChoice) ? 'none' : '1px solid #cbd5e1'
                               }}
                             >
                               {key}
                             </div>
-                            <span style={{ fontWeight: isUserChoice || (isRevealed && isRightAns) ? 600 : 500, whiteSpace: 'pre-line' }}>
+                            <span style={{ fontWeight: isUserChoice || (isRevealed && isRightAns) ? 600 : 500, whiteSpace: 'pre-line', flex: 1 }}>
                               {renderLocalizedQuizOption(q, key, optText, quizLanguage, translatedTexts, isTranslating, renderOptionContent)}
                             </span>
+                            {isSkipOpt && !isRevealed && (
+                              <span className="notranslate" translate="no" style={{ fontSize: '0.68rem', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', background: '#e0f2fe', color: '#0369a1', whiteSpace: 'nowrap' }}>
+                                0 अंक
+                              </span>
+                            )}
                             {isRevealed && isRightAns && <CheckCircle2 size={18} color="#16a34a" style={{ marginLeft: 'auto', flexShrink: 0 }} />}
-                            {isRevealed && isUserChoice && !isRightAns && <XCircle size={18} color="#dc2626" style={{ marginLeft: 'auto', flexShrink: 0 }} />}
+                            {isRevealed && isUserChoice && !isRightAns && !(isSkipOpt && isUserSafeSkip) && <XCircle size={18} color="#dc2626" style={{ marginLeft: 'auto', flexShrink: 0 }} />}
                           </div>
                         );
                       })}
@@ -1192,6 +1270,11 @@ export default function CurrentAffairsQuizClient({
                     {/* Explanation Box */}
                     {isRevealed && (
                       <div style={{ background: '#f0fdf4', borderLeft: '4px solid #16a34a', padding: '14px 18px', borderRadius: '6px' }}>
+                        {isUserSafeSkip && (
+                          <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0369a1', background: '#e0f2fe', padding: '5px 10px', borderRadius: '6px', marginBottom: '8px', display: 'inline-block' }}>
+                            ⏭️ आपने विकल्प ({skipOptionKey}) अनुत्तरित चुना — 0 अंक (कोई नेगेटिव मार्किंग नहीं)
+                          </div>
+                        )}
                         <div style={{ fontWeight: 800, color: '#15803d', fontSize: '0.95rem', marginBottom: '4px' }}>
                           ✅ सही उत्तर: Option ({normCorrect}) {q.options?.[normCorrect] ? '- ' : ''}
                           {q.options?.[normCorrect] ? renderLocalizedQuizOption(q, normCorrect, q.options[normCorrect], quizLanguage, translatedTexts, isTranslating, renderOptionContent) : ''}
@@ -1302,15 +1385,38 @@ export default function CurrentAffairsQuizClient({
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#f87171', marginTop: '4px' }}>{incorrectCount}</div>
                   <div style={{ fontSize: '0.68rem', color: '#fca5a5', marginTop: '3px' }}>सभी गलत देखें ↓</div>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => openResultReview('skipped')}
-                  style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1px solid rgba(255,255,255,0.2)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
-                >
-                  <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>SKIPPED</div>
-                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#93c5fd', marginTop: '4px' }}>{unattemptedCount}</div>
-                  <div style={{ fontSize: '0.68rem', color: '#e2e8f0', marginTop: '3px' }}>Time: {formatTimer(timeTakenSeconds)}</div>
-                </button>
+                {quizPattern.requireFifthOptionForSkip ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openResultReview('blank_penalty')}
+                      style={{ background: 'rgba(249, 115, 22, 0.28)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1.5px solid rgba(253, 186, 116, 0.65)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                    >
+                      <div style={{ fontSize: '0.78rem', color: '#ffedd5', fontWeight: 700 }}>NO {skipOptionKey} (-{blankNegMarkLabel})</div>
+                      <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#fdba74', marginTop: '4px' }}>{blankPenaltyCount}</div>
+                      <div style={{ fontSize: '0.68rem', color: '#ffedd5', marginTop: '3px' }}>Penalty: -{formatMark(blankPenaltyTotal)} ↓</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openResultReview('skipped')}
+                      style={{ background: 'rgba(14, 165, 233, 0.22)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1px solid rgba(125, 211, 252, 0.5)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                    >
+                      <div style={{ fontSize: '0.78rem', color: '#e0f2fe', fontWeight: 700 }}>OPTION {skipOptionKey} (0)</div>
+                      <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#7dd3fc', marginTop: '4px' }}>{safeSkippedCount}</div>
+                      <div style={{ fontSize: '0.68rem', color: '#e0f2fe', marginTop: '3px' }}>Safe Skip • {formatTimer(timeTakenSeconds)}</div>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openResultReview('skipped')}
+                    style={{ background: 'rgba(255, 255, 255, 0.15)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1px solid rgba(255,255,255,0.2)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
+                  >
+                    <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>SKIPPED</div>
+                    <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#93c5fd', marginTop: '4px' }}>{unattemptedCount}</div>
+                    <div style={{ fontSize: '0.68rem', color: '#e2e8f0', marginTop: '3px' }}>Time: {formatTimer(timeTakenSeconds)}</div>
+                  </button>
+                )}
               </div>
 
               <div style={{ marginTop: '24px', display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'center' }}>
@@ -1390,6 +1496,10 @@ export default function CurrentAffairsQuizClient({
               getQuestionImages={getQuestionImages}
               getSolutionImages={getSolutionImages}
               accentColor="#2563eb"
+              optionCount={quizPattern.optionCount}
+              requireFifthOptionForSkip={quizPattern.requireFifthOptionForSkip}
+              unattemptedOption={skipOptionKey}
+              unattemptedNegativeMarks={quizPattern.unattemptedNegativeMarks}
             />
           </div>
         )}
@@ -1567,13 +1677,26 @@ export default function CurrentAffairsQuizClient({
                   <span style={{ fontWeight: 800, color: '#0f172a' }}>{totalQuestions}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#16a34a', fontWeight: 600 }}>Answered:</span>
+                  <span style={{ color: '#16a34a', fontWeight: 600 }}>{quizPattern.requireFifthOptionForSkip ? 'Answered (A–D):' : (quizPattern.hasFifthOption ? 'Answered (A–E):' : 'Answered:')}</span>
                   <span style={{ fontWeight: 800, color: '#16a34a' }}>{totalAttempted}</span>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#dc2626', fontWeight: 600 }}>Unanswered:</span>
-                  <span style={{ fontWeight: 800, color: '#dc2626' }}>{unattemptedCount}</span>
-                </div>
+                {quizPattern.requireFifthOptionForSkip ? (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#0284c7', fontWeight: 600 }}>Option {skipOptionKey} (0 Marks):</span>
+                      <span style={{ fontWeight: 800, color: '#0284c7' }}>{safeSkippedCount}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#ea580c', fontWeight: 600 }}>Blank / No {skipOptionKey} (-{blankNegMarkLabel} each):</span>
+                      <span style={{ fontWeight: 800, color: '#ea580c' }}>{blankPenaltyCount}</span>
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#dc2626', fontWeight: 600 }}>Unanswered:</span>
+                    <span style={{ fontWeight: 800, color: '#dc2626' }}>{unattemptedCount}</span>
+                  </div>
+                )}
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: '#7e22ce', fontWeight: 600 }}>Marked for Review:</span>
                   <span style={{ fontWeight: 800, color: '#7e22ce' }}>{markedCount}</span>
@@ -1583,6 +1706,11 @@ export default function CurrentAffairsQuizClient({
                   <span style={{ fontWeight: 800, color: '#2563eb' }}>{formatTimer(timeLeft)}</span>
                 </div>
               </div>
+              {quizPattern.requireFifthOptionForSkip && blankPenaltyCount > 0 && (
+                <div style={{ background: '#fff7ed', border: '1.5px solid #fdba74', color: '#9a3412', borderRadius: '8px', padding: '10px 12px', fontSize: '0.82rem', fontWeight: 700, marginBottom: '18px', lineHeight: 1.45, textAlign: 'center' }}>
+                  ⚠️ चेतावनी: {blankPenaltyCount} प्रश्न बिना विकल्प ({skipOptionKey}) चुने खाली हैं! अभी सबमिट करने पर -{formatMark(blankPenaltyTotal)} अंक कटेंगे।
+                </div>
+              )}
 
               <div style={{ display: 'flex', gap: '12px' }}>
                 <button

@@ -31,7 +31,7 @@ const DEVANAGARI_RE = /[\u0900-\u097F]/;
 const LATIN_WORD_RE = /[A-Za-z]{2,}/;
 const LOWER_LATIN_RE = /[a-z]{2,}/;
 
-const SHORT_CODE_RE = /^[A-Da-d0-9ivxIVX?.,\-\s]{1,5}$/;
+const SHORT_CODE_RE = /^[A-Ea-e0-9ivxIVX?.,\-\s]{1,5}$/;
 const ACRONYM_RE =
   /^(?:e\.g\.|i\.e\.|etc\.|approx\.|pH|DNA|RNA|ATP|GDP|GNP|RBI|SSC|BSSC|UPSC|CPU|RAM|ROM|HTML|HTTP|URL|ISRO|DRDO|NATO|UNESCO|WHO|IMF|WTO|IUPAC|CGS|SI|BSO|ASO|MIG-21)$/i;
 
@@ -114,7 +114,7 @@ export function splitInlineBilingual(rawText: string): { hi: string; en: string 
     const keptBefore = beforeLines
       .map(line => {
         if (!hasDevanagari(line)) return line;
-        const listPrefix = line.match(/^\s*(\d+\.|[A-D]\.|[ivx]+\.)\s*/i);
+        const listPrefix = line.match(/^\s*(\d+\.|[A-E]\.|[ivx]+\.)\s*/i);
         return listPrefix ? listPrefix[0] : '';
       })
       .join('\n');

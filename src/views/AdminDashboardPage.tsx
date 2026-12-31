@@ -56,6 +56,15 @@ import {
 } from '../firebase';
 import { extractQuestionsFromContent } from '../data/questionExtractor';
 import { parseQuizJson, parseQuizZip, attachImagesToQuestions, optimizeQuizQuestionsImages } from '../utils/quizParser';
+import {
+  DEFAULT_FIFTH_OPTION_KEY,
+  DEFAULT_FIFTH_OPTION_LABEL,
+  resolveQuizPattern,
+  ensureFifthOptionOnQuestion,
+  countQuestionsWithCorrectOption,
+  formatQuizMark,
+  isOptionSafeSkip
+} from '../utils/quizPattern';
 
 const cleanSlug = (str) => {
   if (!str) return '';
@@ -168,11 +177,14 @@ function QuizPackageUploader({
   previewPage,
   setPreviewPage,
   previewPageSize,
-  setPreviewPageSize
+  setPreviewPageSize,
+  quizPattern
 }: any) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imagesInputRef = useRef<HTMLInputElement | null>(null);
   const containerId = `admin-${prefixKey}-preview-container`;
+  const resolvedPattern = resolveQuizPattern(quizPattern, stats?.previewQuestions);
+  const skipKey = resolvedPattern.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY;
 
   const totalImgsCount = stats ? (stats.totalImagesCount || (stats.questionsWithImage + stats.solutionsWithImage)) : 0;
   const qImgsCount = stats ? (stats.questionImagesCount || stats.questionsWithImage) : 0;
@@ -228,7 +240,7 @@ function QuizPackageUploader({
           <div style={{ fontSize: '0.84rem', color: '#64748b', maxWidth: '640px', textAlign: 'center', lineHeight: 1.5 }}>
             {subtitleText || (
               <>
-                <strong>ZIP पैकेज</strong> (जिसमें JSON और <code style={{ color: '#0284c7', background: '#f0f9ff', padding: '1px 5px', borderRadius: '4px' }}>images/</code> फ़ोल्डर दोनों हों) या अकेला <strong>JSON</strong> चुनें — सभी प्रश्न, 4 विकल्प (A, B, C, D), आरेख (Question Images) और विस्तृत व्याख्या (Solutions) स्वतः तैयार हो जाएँगे।
+                <strong>ZIP पैकेज</strong> (जिसमें JSON और <code style={{ color: '#0284c7', background: '#f0f9ff', padding: '1px 5px', borderRadius: '4px' }}>images/</code> फ़ोल्डर दोनों हों) या अकेला <strong>JSON</strong> चुनें — सभी प्रश्न, 4 या 5 विकल्प (A–D / A–E), आरेख (Question Images) और विस्तृत व्याख्या (Solutions) स्वतः तैयार हो जाएँगे।
               </>
             )}
           </div>
@@ -410,6 +422,25 @@ function QuizPackageUploader({
           </div>
 
           {/* Subject Distribution */}
+          {resolvedPattern.hasFifthOption && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '10px' }}>
+              <span
+                style={{
+                  fontSize: '0.75rem',
+                  fontWeight: 700,
+                  padding: '4px 10px',
+                  borderRadius: '20px',
+                  background: resolvedPattern.requireFifthOptionForSkip ? '#fff7ed' : '#eff6ff',
+                  border: `1px solid ${resolvedPattern.requireFifthOptionForSkip ? '#fdba74' : '#bfdbfe'}`,
+                  color: resolvedPattern.requireFifthOptionForSkip ? '#9a3412' : '#1d4ed8'
+                }}
+              >
+                {resolvedPattern.requireFifthOptionForSkip
+                  ? `5-Option Rule Active: (${skipKey}) = अनुत्तरित (0 अंक) • बिना ${skipKey} छोड़े: -${formatQuizMark(resolvedPattern.unattemptedNegativeMarks)}`
+                  : '5 Options (A–E Normal Pattern)'}
+              </span>
+            </div>
+          )}
           {Object.entries(stats.topicsSummary || {}).length > 0 && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
               <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>शामिल विषय (Syllabus):</span>
@@ -761,9 +792,10 @@ function QuizPackageUploader({
                     {renderPaginationBar('top')}
                     {displayedQuestions.map((q: any, pIdx: number) => {
                       const displayNum = startIndex + pIdx + 1;
-                      const normCorrect = String(q.correct_answer || '').trim().toUpperCase();
-                      const qImagesArr = Array.isArray(q.images) && q.images.length > 0 ? q.images : (q.image ? [q.image] : []);
-                      const sImagesArr = Array.isArray(q.explanation_images) && q.explanation_images.length > 0 ? q.explanation_images : (q.explanation_image ? [q.explanation_image] : []);
+                      const previewQ = resolvedPattern.requireFifthOptionForSkip ? ensureFifthOptionOnQuestion(q, resolvedPattern) : q;
+                      const normCorrect = String(previewQ.correct_answer || '').trim().toUpperCase();
+                      const qImagesArr = Array.isArray(previewQ.images) && previewQ.images.length > 0 ? previewQ.images : (previewQ.image ? [previewQ.image] : []);
+                      const sImagesArr = Array.isArray(previewQ.explanation_images) && previewQ.explanation_images.length > 0 ? previewQ.explanation_images : (previewQ.explanation_image ? [previewQ.explanation_image] : []);
 
                       return (
                         <div
@@ -804,22 +836,32 @@ function QuizPackageUploader({
                             </div>
                           ))}
                           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px', fontSize: '0.82rem', color: '#334155', marginBottom: '10px' }}>
-                            {Object.entries(q.options || {}).map(([key, val]) => {
+                            {Object.entries(previewQ.options || {}).map(([key, val]) => {
                               if (!val && val !== 0) return null;
                               const isRight = key.trim().toUpperCase() === normCorrect;
+                              const isSkipOpt = isOptionSafeSkip(key, resolvedPattern);
                               return (
                                 <span
                                   key={key}
                                   style={{
                                     padding: '6px 10px',
                                     borderRadius: '6px',
-                                    background: isRight ? '#dcfce7' : '#ffffff',
-                                    border: `1px solid ${isRight ? '#86efac' : '#e2e8f0'}`,
-                                    fontWeight: isRight ? 700 : 400,
-                                    color: isRight ? '#166534' : 'inherit'
+                                    background: isRight ? '#dcfce7' : (isSkipOpt ? '#f0f9ff' : '#ffffff'),
+                                    border: `1px ${isSkipOpt && !isRight ? 'dashed #38bdf8' : `solid ${isRight ? '#86efac' : '#e2e8f0'}`}`,
+                                    fontWeight: isRight ? 700 : (isSkipOpt ? 600 : 400),
+                                    color: isRight ? '#166534' : (isSkipOpt ? '#075985' : 'inherit'),
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '6px'
                                   }}
                                 >
-                                  <strong>({key})</strong> {renderPreviewOptionValue(val)}
+                                  <span><strong>({key})</strong> {renderPreviewOptionValue(val)}</span>
+                                  {isSkipOpt && !isRight && (
+                                    <span style={{ fontSize: '0.68rem', background: '#e0f2fe', color: '#0369a1', padding: '1px 6px', borderRadius: '999px', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                                      0 अंक • अनुत्तरित
+                                    </span>
+                                  )}
                                 </span>
                               );
                             })}
@@ -846,6 +888,217 @@ function QuizPackageUploader({
             </div>
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+function QuizFifthOptionSettings({
+  form,
+  setForm,
+  isMobile,
+  defaultNeg = 0.25,
+  defaultMarks = 1
+}: any) {
+  const curMarks =
+    form.marksPerQuestion !== '' && form.marksPerQuestion !== undefined && !Number.isNaN(Number(form.marksPerQuestion))
+      ? Number(form.marksPerQuestion)
+      : defaultMarks;
+  const curNeg =
+    form.negativeMarks !== '' && form.negativeMarks !== undefined && !Number.isNaN(Number(form.negativeMarks))
+      ? Math.abs(Number(form.negativeMarks))
+      : defaultNeg;
+  const requireRule = Boolean(form.requireFifthOptionForSkip);
+  const optionCount = Number(form.optionCount) === 5 || requireRule ? 5 : 4;
+  const skipKey = String(form.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY).trim().toUpperCase() || DEFAULT_FIFTH_OPTION_KEY;
+  const skipLabel = form.unattemptedOptionLabel ?? DEFAULT_FIFTH_OPTION_LABEL;
+  const blankNegValue =
+    form.unattemptedNegativeMarks === '' || form.unattemptedNegativeMarks === undefined || form.unattemptedNegativeMarks === null
+      ? curNeg
+      : Math.abs(Number(form.unattemptedNegativeMarks));
+  const correctECount = requireRule ? countQuestionsWithCorrectOption(form.questions, skipKey) : 0;
+
+  return (
+    <div style={{ background: '#fff7ed', border: '1.5px solid #fdba74', borderRadius: '10px', padding: '14px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '10px' }}>
+        <div>
+          <div style={{ fontSize: '0.8rem', fontWeight: 800, color: '#9a3412', textTransform: 'uppercase' }}>
+            🧩 4 / 5 Option Pattern &amp; BPSC 5th-Option Rule
+          </div>
+          <div style={{ fontSize: '0.75rem', color: '#c2410c', marginTop: '2px' }}>
+            5 विकल्प (A–E) चुनें या &quot;5वां विकल्प नहीं चुनने पर नेगेटिव मार्किंग&quot; नियम चालू करें।
+          </div>
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+          <button
+            type="button"
+            onClick={() =>
+              setForm(prev => ({
+                ...prev,
+                optionCount: 4,
+                requireFifthOptionForSkip: false
+              }))
+            }
+            style={{
+              padding: '5px 10px',
+              borderRadius: '6px',
+              fontSize: '0.74rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+              border: optionCount === 4 && !requireRule ? '1.5px solid #475569' : '1px solid #cbd5e1',
+              background: optionCount === 4 && !requireRule ? '#334155' : '#ffffff',
+              color: optionCount === 4 && !requireRule ? '#ffffff' : '#334155'
+            }}
+          >
+            4-Option (A–D)
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setForm(prev => ({
+                ...prev,
+                optionCount: 5,
+                requireFifthOptionForSkip: false
+              }))
+            }
+            style={{
+              padding: '5px 10px',
+              borderRadius: '6px',
+              fontSize: '0.74rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+              border: optionCount === 5 && !requireRule ? '1.5px solid #1d4ed8' : '1px solid #cbd5e1',
+              background: optionCount === 5 && !requireRule ? '#1d4ed8' : '#ffffff',
+              color: optionCount === 5 && !requireRule ? '#ffffff' : '#1e3a8a'
+            }}
+          >
+            5-Option (A–E Normal)
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setForm(prev => ({
+                ...prev,
+                optionCount: 5,
+                requireFifthOptionForSkip: true,
+                unattemptedOption: prev.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY,
+                unattemptedOptionLabel: prev.unattemptedOptionLabel || DEFAULT_FIFTH_OPTION_LABEL,
+                unattemptedNegativeMarks:
+                  prev.unattemptedNegativeMarks === '' || prev.unattemptedNegativeMarks === undefined || prev.unattemptedNegativeMarks === null
+                    ? curNeg
+                    : prev.unattemptedNegativeMarks
+              }))
+            }
+            style={{
+              padding: '5px 10px',
+              borderRadius: '6px',
+              fontSize: '0.74rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+              border: requireRule ? '1.5px solid #c2410c' : '1px solid #fb923c',
+              background: requireRule ? '#ea580c' : '#ffffff',
+              color: requireRule ? '#ffffff' : '#c2410c'
+            }}
+          >
+            BPSC 5th-Opt (E = अनुत्तरित)
+          </button>
+        </div>
+      </div>
+
+      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.84rem', fontWeight: 700, color: '#7c2d12', marginBottom: requireRule ? '12px' : '0px' }}>
+        <input
+          type="checkbox"
+          checked={requireRule}
+          onChange={(e) => {
+            const checked = e.target.checked;
+            setForm(prev => ({
+              ...prev,
+              optionCount: checked ? 5 : prev.optionCount,
+              requireFifthOptionForSkip: checked,
+              unattemptedOption: prev.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY,
+              unattemptedOptionLabel: prev.unattemptedOptionLabel || DEFAULT_FIFTH_OPTION_LABEL,
+              unattemptedNegativeMarks:
+                checked && (prev.unattemptedNegativeMarks === '' || prev.unattemptedNegativeMarks === undefined || prev.unattemptedNegativeMarks === null)
+                  ? curNeg
+                  : prev.unattemptedNegativeMarks
+            }));
+          }}
+          style={{ width: '16px', height: '16px', cursor: 'pointer' }}
+        />
+        <span>5वां विकल्प ({skipKey}) अनिवार्य करें — यदि छात्र प्रश्न का उत्तर नहीं जानता तो {skipKey} चुने (0 अंक), बिना {skipKey} छोड़े तो नेगेटिव मार्किंग लगेगी।</span>
+      </label>
+
+      {requireRule && (
+        <>
+          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '110px 1fr 220px', gap: '12px', alignItems: 'end' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 700, color: '#9a3412', marginBottom: '4px', textTransform: 'uppercase' }}>
+                Option Key
+              </label>
+              <input
+                type="text"
+                maxLength={1}
+                value={skipKey}
+                onChange={(e) => {
+                  const v = e.target.value.toUpperCase().replace(/[^A-E]/g, '') || DEFAULT_FIFTH_OPTION_KEY;
+                  setForm(prev => ({ ...prev, unattemptedOption: v }));
+                }}
+                style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #fdba74', fontSize: '0.9rem', fontWeight: 800, textAlign: 'center', background: '#ffffff', boxSizing: 'border-box' }}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 700, color: '#9a3412', marginBottom: '4px', textTransform: 'uppercase' }}>
+                5th Option Label (JSON में E खाली होने पर यही दिखेगा)
+              </label>
+              <input
+                type="text"
+                value={skipLabel}
+                onChange={(e) => setForm(prev => ({ ...prev, unattemptedOptionLabel: e.target.value }))}
+                placeholder={DEFAULT_FIFTH_OPTION_LABEL}
+                style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #fdba74', fontSize: '0.88rem', fontWeight: 600, background: '#ffffff', boxSizing: 'border-box' }}
+              />
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                <label style={{ fontSize: '0.73rem', fontWeight: 700, color: '#9a3412', textTransform: 'uppercase' }}>
+                  No-{skipKey} / Blank Penalty
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setForm(prev => ({ ...prev, unattemptedNegativeMarks: curNeg }))}
+                  style={{ fontSize: '0.68rem', padding: '1px 6px', borderRadius: '4px', border: '1px solid #fb923c', background: '#ffffff', color: '#c2410c', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Same (-{formatQuizMark(curNeg)})
+                </button>
+              </div>
+              <input
+                type="number"
+                min="0"
+                max="10"
+                step="any"
+                value={form.unattemptedNegativeMarks === '' || form.unattemptedNegativeMarks === undefined ? '' : form.unattemptedNegativeMarks}
+                placeholder={String(curNeg)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setForm(prev => ({ ...prev, unattemptedNegativeMarks: val === '' ? '' : Math.max(0, Number(val)) }));
+                }}
+                style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #fdba74', fontSize: '0.9rem', fontWeight: 700, background: '#ffffff', boxSizing: 'border-box' }}
+              />
+            </div>
+          </div>
+
+          <div style={{ marginTop: '10px', padding: '8px 10px', borderRadius: '6px', background: '#ffffff', border: '1px solid #fed7aa', fontSize: '0.77rem', fontWeight: 700, color: '#7c2d12', lineHeight: 1.45 }}>
+            📌 सक्रिय नियम: A–D सही = <span style={{ color: '#16a34a' }}>+{formatQuizMark(curMarks)}</span> | A–D गलत = <span style={{ color: '#dc2626' }}>-{formatQuizMark(curNeg)}</span> | विकल्प {skipKey} चुना = <span style={{ color: '#0284c7' }}>0 अंक (सेफ़ स्किप)</span> | बिना {skipKey} खाली छोड़ा = <span style={{ color: '#ea580c' }}>-{formatQuizMark(blankNegValue)}</span>
+          </div>
+
+          {correctECount > 0 && (
+            <div style={{ marginTop: '8px', padding: '8px 10px', borderRadius: '6px', background: '#fef2f2', border: '1px solid #fca5a5', fontSize: '0.77rem', fontWeight: 700, color: '#991b1b', lineHeight: 1.45 }}>
+              ⚠️ ध्यान दें: आपके <strong>{correctECount}</strong> प्रश्नों का सही उत्तर विकल्प <strong>({skipKey})</strong> है (जैसे &quot;इनमें से कोई नहीं / एक से अधिक&quot;)। यदि विकल्प {skipKey} &quot;अनुत्तरित प्रश्न&quot; के लिए है, तो सही उत्तर {skipKey} नहीं होना चाहिए — वरना ऊपर <strong>&quot;5-Option (A–E Normal)&quot;</strong> चुनें।
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -961,6 +1214,11 @@ export default function AdminDashboardPage({
     durationMinutes: 30,
     marksPerQuestion: 1,
     negativeMarks: 0.25,
+    optionCount: 4,
+    requireFifthOptionForSkip: false,
+    unattemptedOption: DEFAULT_FIFTH_OPTION_KEY,
+    unattemptedOptionLabel: DEFAULT_FIFTH_OPTION_LABEL,
+    unattemptedNegativeMarks: '',
     totalQuestions: 50,
     content: '',
     questions: [],
@@ -1023,6 +1281,11 @@ export default function AdminDashboardPage({
     durationMinutes: 60,
     marksPerQuestion: 1,
     negativeMarks: 0.25,
+    optionCount: 4,
+    requireFifthOptionForSkip: false,
+    unattemptedOption: DEFAULT_FIFTH_OPTION_KEY,
+    unattemptedOptionLabel: DEFAULT_FIFTH_OPTION_LABEL,
+    unattemptedNegativeMarks: '',
     totalQuestions: 50,
     content: '',
     questions: [],
@@ -1084,6 +1347,11 @@ export default function AdminDashboardPage({
     durationMinutes: 135,
     marksPerQuestion: 4,
     negativeMarks: 1,
+    optionCount: 4,
+    requireFifthOptionForSkip: false,
+    unattemptedOption: DEFAULT_FIFTH_OPTION_KEY,
+    unattemptedOptionLabel: DEFAULT_FIFTH_OPTION_LABEL,
+    unattemptedNegativeMarks: '',
     totalQuestions: 150,
     content: '',
     questions: [],
@@ -5690,6 +5958,11 @@ export default function AdminDashboardPage({
       durationMinutes: 30,
       marksPerQuestion: 1,
       negativeMarks: 0.25,
+      optionCount: 4,
+      requireFifthOptionForSkip: false,
+      unattemptedOption: DEFAULT_FIFTH_OPTION_KEY,
+      unattemptedOptionLabel: DEFAULT_FIFTH_OPTION_LABEL,
+      unattemptedNegativeMarks: '',
       totalQuestions: 50,
       content: '',
       questions: [],
@@ -5729,6 +6002,7 @@ export default function AdminDashboardPage({
       fullItem.marksPerQuestion !== undefined && fullItem.marksPerQuestion !== null && !Number.isNaN(Number(fullItem.marksPerQuestion))
         ? Number(fullItem.marksPerQuestion)
         : 1;
+    const patVal = resolveQuizPattern({ ...fullItem, negativeMarks: negVal }, loadedQuestions);
 
     setCaPreviewTab('all');
     setCaPreviewSearch('');
@@ -5744,6 +6018,11 @@ export default function AdminDashboardPage({
       durationMinutes: fullItem.durationMinutes || 30,
       marksPerQuestion: marksVal,
       negativeMarks: negVal,
+      optionCount: patVal.optionCount,
+      requireFifthOptionForSkip: patVal.requireFifthOptionForSkip,
+      unattemptedOption: patVal.unattemptedOption,
+      unattemptedOptionLabel: patVal.unattemptedOptionLabel,
+      unattemptedNegativeMarks: patVal.requireFifthOptionForSkip ? patVal.unattemptedNegativeMarks : '',
       totalQuestions: fullItem.totalQuestions || (qCount > 0 ? qCount : 50),
       content: fullItem.content || (qCount > 0 ? `// ✅ ${qCount} questions loaded in structured CBT mode.` : ''),
       questions: loadedQuestions,
@@ -5791,7 +6070,15 @@ export default function AdminDashboardPage({
       defaultDurationMinutes: curDur,
       defaultMarks: curMarks,
       defaultNeg: curNeg,
-      defaultTopic: caForm.category || 'Current Affairs & GK'
+      defaultTopic: caForm.category || 'Current Affairs & GK',
+      defaultOptionCount: (caForm.optionCount === 5 || caForm.requireFifthOptionForSkip ? 5 : 4) as 4 | 5,
+      defaultRequireFifthOptionForSkip: Boolean(caForm.requireFifthOptionForSkip),
+      defaultUnattemptedOption: caForm.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY,
+      defaultUnattemptedOptionLabel: caForm.unattemptedOptionLabel || DEFAULT_FIFTH_OPTION_LABEL,
+      defaultUnattemptedNegativeMarks:
+        caForm.unattemptedNegativeMarks !== '' && caForm.unattemptedNegativeMarks !== undefined && !Number.isNaN(Number(caForm.unattemptedNegativeMarks))
+          ? Math.abs(Number(caForm.unattemptedNegativeMarks))
+          : curNeg
     };
 
     try {
@@ -5851,6 +6138,13 @@ export default function AdminDashboardPage({
           durationMinutes: parsed.durationMinutes,
           marksPerQuestion: parsed.marksPerQuestion,
           negativeMarks: parsed.negativeMarks,
+          optionCount: parsed.optionCount === 5 || prev.optionCount === 5 || prev.requireFifthOptionForSkip || parsed.requireFifthOptionForSkip ? 5 : 4,
+          requireFifthOptionForSkip: parsed.hasExplicitFifthOptionRule ? parsed.requireFifthOptionForSkip : Boolean(prev.requireFifthOptionForSkip),
+          unattemptedOption: parsed.hasExplicitFifthOptionRule ? parsed.unattemptedOption : (prev.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY),
+          unattemptedOptionLabel: parsed.hasExplicitFifthOptionRule ? parsed.unattemptedOptionLabel : (prev.unattemptedOptionLabel || DEFAULT_FIFTH_OPTION_LABEL),
+          unattemptedNegativeMarks: parsed.hasExplicitFifthOptionRule
+            ? parsed.unattemptedNegativeMarks
+            : (prev.unattemptedNegativeMarks !== '' && prev.unattemptedNegativeMarks !== undefined ? prev.unattemptedNegativeMarks : (prev.requireFifthOptionForSkip ? parsed.negativeMarks : '')),
           totalQuestions: parsed.totalQuestions,
           questions: parsed.questions,
           topicsSummary: parsed.topicsSummary,
@@ -6013,6 +6307,7 @@ export default function AdminDashboardPage({
       caForm.negativeMarks !== '' && caForm.negativeMarks !== undefined && caForm.negativeMarks !== null && !Number.isNaN(Number(caForm.negativeMarks))
         ? Math.abs(Number(caForm.negativeMarks))
         : 0.25;
+    const caPattern = resolveQuizPattern({ ...caForm, negativeMarks: neg }, parsedQuestions);
     const totalQ = parsedQuestions.length > 0 ? parsedQuestions.length : (Number(caForm.totalQuestions) || 50);
     const shouldClearContent = parsedQuestions.length > 0 && (!trimmedContent || trimmedContent.startsWith('// ✅') || contentIsJson);
 
@@ -6025,6 +6320,11 @@ export default function AdminDashboardPage({
       durationMinutes: Number(caForm.durationMinutes) || 30,
       marksPerQuestion: marks,
       negativeMarks: neg,
+      optionCount: caPattern.optionCount,
+      requireFifthOptionForSkip: caPattern.requireFifthOptionForSkip,
+      unattemptedOption: caPattern.unattemptedOption,
+      unattemptedOptionLabel: caPattern.unattemptedOptionLabel,
+      unattemptedNegativeMarks: caPattern.requireFifthOptionForSkip ? caPattern.unattemptedNegativeMarks : 0,
       totalQuestions: totalQ,
       totalMarks: Number((totalQ * marks).toFixed(2)),
       topicsSummary: statsMeta.topicsSummary,
@@ -6035,7 +6335,7 @@ export default function AdminDashboardPage({
       content: shouldClearContent ? '' : (trimmedContent.startsWith('// ✅') ? '' : (caForm.content || '')),
       updatedAt: new Date().toISOString(),
       views: caForm.views || 100,
-      tags: ['Current Affairs 2026', `${totalQ} MCQs`, `${Number(caForm.durationMinutes) || 30} Min Test`, 'Daily GK Quiz', 'SSC', 'Railways', 'BSSC']
+      tags: ['Current Affairs 2026', `${totalQ} MCQs`, `${Number(caForm.durationMinutes) || 30} Min Test`, 'Daily GK Quiz', 'SSC', 'Railways', 'BSSC', ...(caPattern.hasFifthOption ? ['5 Options'] : [])]
     };
 
     const cleanPostData = sanitizeFirestoreData(postData);
@@ -6243,7 +6543,7 @@ export default function AdminDashboardPage({
                 headingText="📦 Upload Quiz / Current Affairs Package (ZIP या JSON फ़ाइल)"
                 subtitleText={
                   <>
-                    <strong>ZIP पैकेज</strong> (जिसमें JSON और <code style={{ color: '#0284c7', background: '#f0f9ff', padding: '1px 5px', borderRadius: '4px' }}>images/</code> फ़ोल्डर दोनों हों) या अकेला <strong>JSON</strong> चुनें — सभी प्रश्न, 4 विकल्प (A, B, C, D), आरेख (Images) और विस्तृत व्याख्या स्वतः लोड हो जाएँगी।
+                    <strong>ZIP पैकेज</strong> (जिसमें JSON और <code style={{ color: '#0284c7', background: '#f0f9ff', padding: '1px 5px', borderRadius: '4px' }}>images/</code> फ़ोल्डर दोनों हों) या अकेला <strong>JSON</strong> चुनें — सभी प्रश्न, 4 या 5 विकल्प (A–D / A–E), आरेख (Images) और विस्तृत व्याख्या स्वतः लोड हो जाएँगी।
                   </>
                 }
                 stats={caJsonFileStats}
@@ -6260,6 +6560,7 @@ export default function AdminDashboardPage({
                 setPreviewPage={setCaPreviewPage}
                 previewPageSize={caPreviewPageSize}
                 setPreviewPageSize={setCaPreviewPageSize}
+                quizPattern={resolveQuizPattern(caForm, caForm.questions)}
               />
 
               {/* Title */}
@@ -6568,6 +6869,14 @@ export default function AdminDashboardPage({
                 </div>
               </div>
 
+              <QuizFifthOptionSettings
+                form={caForm}
+                setForm={setCaForm}
+                isMobile={isMobile}
+                defaultMarks={1}
+                defaultNeg={0.25}
+              />
+
               {/* QUESTIONS HTML / JSON SOURCE CODE Textarea */}
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}>
@@ -6784,6 +7093,7 @@ export default function AdminDashboardPage({
                     const liveUrl = `/current-affairs/${slug}`;
                     const itemMarks = item.marksPerQuestion !== undefined && item.marksPerQuestion !== null ? item.marksPerQuestion : 1;
                     const itemNeg = item.negativeMarks !== undefined && item.negativeMarks !== null ? item.negativeMarks : 0.25;
+                    const itemPat = resolveQuizPattern({ ...item, negativeMarks: itemNeg }, item.questions);
                     const qCount = item.totalQuestions || (Array.isArray(item.questions) && item.questions.length > 0 ? item.questions.length : 50);
 
                     return (
@@ -6811,6 +7121,15 @@ export default function AdminDashboardPage({
                               <span style={{ color: '#0284c7', marginLeft: '6px' }}>• 📷 {item.totalImagesCount}</span>
                             )}
                           </div>
+                          {itemPat.requireFifthOptionForSkip ? (
+                            <div style={{ fontSize: '0.7rem', color: '#c2410c', fontWeight: 700, marginTop: '2px' }}>
+                              5-Opt ({itemPat.unattemptedOption}) • Blank: -{formatQuizMark(itemPat.unattemptedNegativeMarks)}
+                            </div>
+                          ) : itemPat.hasFifthOption ? (
+                            <div style={{ fontSize: '0.7rem', color: '#1d4ed8', fontWeight: 700, marginTop: '2px' }}>
+                              5-Opt (A–E)
+                            </div>
+                          ) : null}
                         </td>
                         <td style={{ padding: '14px 16px', color: '#334155', fontSize: '0.85rem' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
@@ -6939,6 +7258,11 @@ export default function AdminDashboardPage({
       durationMinutes: 60,
       marksPerQuestion: 1,
       negativeMarks: 0.25,
+      optionCount: 4,
+      requireFifthOptionForSkip: false,
+      unattemptedOption: DEFAULT_FIFTH_OPTION_KEY,
+      unattemptedOptionLabel: DEFAULT_FIFTH_OPTION_LABEL,
+      unattemptedNegativeMarks: '',
       totalQuestions: 50,
       content: '',
       questions: [],
@@ -6978,6 +7302,7 @@ export default function AdminDashboardPage({
       fullItem.marksPerQuestion !== undefined && fullItem.marksPerQuestion !== null && !Number.isNaN(Number(fullItem.marksPerQuestion))
         ? Number(fullItem.marksPerQuestion)
         : 1;
+    const patVal = resolveQuizPattern({ ...fullItem, negativeMarks: negVal }, loadedQuestions);
 
     setPyqPreviewTab('all');
     setPyqPreviewSearch('');
@@ -6996,6 +7321,11 @@ export default function AdminDashboardPage({
       durationMinutes: fullItem.durationMinutes || 60,
       marksPerQuestion: marksVal,
       negativeMarks: negVal,
+      optionCount: patVal.optionCount,
+      requireFifthOptionForSkip: patVal.requireFifthOptionForSkip,
+      unattemptedOption: patVal.unattemptedOption,
+      unattemptedOptionLabel: patVal.unattemptedOptionLabel,
+      unattemptedNegativeMarks: patVal.requireFifthOptionForSkip ? patVal.unattemptedNegativeMarks : '',
       totalQuestions: fullItem.totalQuestions || (qCount > 0 ? qCount : 50),
       content: fullItem.content || (qCount > 0 ? `// ✅ ${qCount} questions loaded in structured CBT mode.` : ''),
       questions: loadedQuestions,
@@ -7046,7 +7376,15 @@ export default function AdminDashboardPage({
       defaultDurationMinutes: curDur,
       defaultMarks: curMarks,
       defaultNeg: curNeg,
-      defaultTopic: pyqForm.exam ? `${pyqForm.exam} PYQ` : 'General Studies'
+      defaultTopic: pyqForm.exam ? `${pyqForm.exam} PYQ` : 'General Studies',
+      defaultOptionCount: (pyqForm.optionCount === 5 || pyqForm.requireFifthOptionForSkip ? 5 : 4) as 4 | 5,
+      defaultRequireFifthOptionForSkip: Boolean(pyqForm.requireFifthOptionForSkip),
+      defaultUnattemptedOption: pyqForm.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY,
+      defaultUnattemptedOptionLabel: pyqForm.unattemptedOptionLabel || DEFAULT_FIFTH_OPTION_LABEL,
+      defaultUnattemptedNegativeMarks:
+        pyqForm.unattemptedNegativeMarks !== '' && pyqForm.unattemptedNegativeMarks !== undefined && !Number.isNaN(Number(pyqForm.unattemptedNegativeMarks))
+          ? Math.abs(Number(pyqForm.unattemptedNegativeMarks))
+          : curNeg
     };
 
     try {
@@ -7109,6 +7447,13 @@ export default function AdminDashboardPage({
           durationMinutes: parsed.durationMinutes,
           marksPerQuestion: parsed.marksPerQuestion,
           negativeMarks: parsed.negativeMarks,
+          optionCount: parsed.optionCount === 5 || prev.optionCount === 5 || prev.requireFifthOptionForSkip || parsed.requireFifthOptionForSkip ? 5 : 4,
+          requireFifthOptionForSkip: parsed.hasExplicitFifthOptionRule ? parsed.requireFifthOptionForSkip : Boolean(prev.requireFifthOptionForSkip),
+          unattemptedOption: parsed.hasExplicitFifthOptionRule ? parsed.unattemptedOption : (prev.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY),
+          unattemptedOptionLabel: parsed.hasExplicitFifthOptionRule ? parsed.unattemptedOptionLabel : (prev.unattemptedOptionLabel || DEFAULT_FIFTH_OPTION_LABEL),
+          unattemptedNegativeMarks: parsed.hasExplicitFifthOptionRule
+            ? parsed.unattemptedNegativeMarks
+            : (prev.unattemptedNegativeMarks !== '' && prev.unattemptedNegativeMarks !== undefined ? prev.unattemptedNegativeMarks : (prev.requireFifthOptionForSkip ? parsed.negativeMarks : '')),
           totalQuestions: parsed.totalQuestions,
           questions: parsed.questions,
           topicsSummary: parsed.topicsSummary,
@@ -7273,6 +7618,7 @@ export default function AdminDashboardPage({
       pyqForm.negativeMarks !== '' && pyqForm.negativeMarks !== undefined && pyqForm.negativeMarks !== null && !Number.isNaN(Number(pyqForm.negativeMarks))
         ? Math.abs(Number(pyqForm.negativeMarks))
         : 0.25;
+    const pyqPattern = resolveQuizPattern({ ...pyqForm, negativeMarks: neg }, parsedQuestions);
     const totalQ = parsedQuestions.length > 0 ? parsedQuestions.length : (Number(pyqForm.totalQuestions) || 50);
     const shouldClearContent = parsedQuestions.length > 0 && (!trimmedContent || trimmedContent.startsWith('// ✅') || contentIsJson);
 
@@ -7288,6 +7634,11 @@ export default function AdminDashboardPage({
       durationMinutes: Number(pyqForm.durationMinutes) || 60,
       marksPerQuestion: marks,
       negativeMarks: neg,
+      optionCount: pyqPattern.optionCount,
+      requireFifthOptionForSkip: pyqPattern.requireFifthOptionForSkip,
+      unattemptedOption: pyqPattern.unattemptedOption,
+      unattemptedOptionLabel: pyqPattern.unattemptedOptionLabel,
+      unattemptedNegativeMarks: pyqPattern.requireFifthOptionForSkip ? pyqPattern.unattemptedNegativeMarks : 0,
       totalQuestions: totalQ,
       totalMarks: Number((totalQ * marks).toFixed(2)),
       topicsSummary: statsMeta.topicsSummary,
@@ -7298,7 +7649,7 @@ export default function AdminDashboardPage({
       content: shouldClearContent ? '' : (trimmedContent.startsWith('// ✅') ? '' : (pyqForm.content || '')),
       updatedAt: new Date().toISOString(),
       views: pyqForm.views || 120,
-      tags: [safeExam, 'PYQ', `${safeYear} Paper`, 'Solved Paper', 'Official Answer Key', 'Mock Test'].filter(Boolean)
+      tags: [safeExam, 'PYQ', `${safeYear} Paper`, 'Solved Paper', 'Official Answer Key', 'Mock Test', ...(pyqPattern.hasFifthOption ? ['5 Options'] : [])].filter(Boolean)
     };
 
     const cleanPostData = sanitizeFirestoreData(postData);
@@ -7510,7 +7861,7 @@ export default function AdminDashboardPage({
                 headingText="📦 Upload PYQ Paper Package (ZIP या JSON फ़ाइल)"
                 subtitleText={
                   <>
-                    <strong>ZIP पैकेज</strong> (जिसमें JSON और <code style={{ color: '#0284c7', background: '#f0f9ff', padding: '1px 5px', borderRadius: '4px' }}>images/</code> फ़ोल्डर दोनों हों) या अकेला <strong>JSON</strong> चुनें — सभी प्रश्न, 4 विकल्प (A, B, C, D), आरेख (Images) और विस्तृत व्याख्या स्वतः तैयार हो जाएँगी।
+                    <strong>ZIP पैकेज</strong> (जिसमें JSON और <code style={{ color: '#0284c7', background: '#f0f9ff', padding: '1px 5px', borderRadius: '4px' }}>images/</code> फ़ोल्डर दोनों हों) या अकेला <strong>JSON</strong> चुनें — सभी प्रश्न, 4 या 5 विकल्प (A–D / A–E), आरेख (Images) और विस्तृत व्याख्या स्वतः तैयार हो जाएँगी।
                   </>
                 }
                 stats={pyqJsonFileStats}
@@ -7527,6 +7878,7 @@ export default function AdminDashboardPage({
                 setPreviewPage={setPyqPreviewPage}
                 previewPageSize={pyqPreviewPageSize}
                 setPreviewPageSize={setPyqPreviewPageSize}
+                quizPattern={resolveQuizPattern(pyqForm, pyqForm.questions)}
               />
 
               {/* Row 1: Title */}
@@ -7582,6 +7934,7 @@ export default function AdminDashboardPage({
                     }}
                   />
                   <datalist id="pyq-exam-list">
+                    <option value="BPSC" />
                     <option value="BSSC CGL" />
                     <option value="BSSC Inter Level" />
                     <option value="SSC CGL" />
@@ -7889,6 +8242,14 @@ export default function AdminDashboardPage({
                 </div>
               </div>
 
+              <QuizFifthOptionSettings
+                form={pyqForm}
+                setForm={setPyqForm}
+                isMobile={isMobile}
+                defaultMarks={1}
+                defaultNeg={0.25}
+              />
+
               {/* QUESTIONS HTML / JSON SOURCE CODE Textarea */}
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}>
@@ -8104,6 +8465,7 @@ export default function AdminDashboardPage({
                     const liveUrl = `/pyq/${itemSlug}`;
                     const itemMarks = item.marksPerQuestion !== undefined && item.marksPerQuestion !== null ? item.marksPerQuestion : 1;
                     const itemNeg = item.negativeMarks !== undefined && item.negativeMarks !== null ? item.negativeMarks : 0.25;
+                    const itemPat = resolveQuizPattern({ ...item, negativeMarks: itemNeg }, item.questions);
                     const qCount = item.totalQuestions || (Array.isArray(item.questions) && item.questions.length > 0 ? item.questions.length : 50);
 
                     return (
@@ -8147,6 +8509,15 @@ export default function AdminDashboardPage({
                               <span style={{ color: '#0284c7', marginLeft: '6px' }}>• 📷 {item.totalImagesCount}</span>
                             )}
                           </div>
+                          {itemPat.requireFifthOptionForSkip ? (
+                            <div style={{ fontSize: '0.7rem', color: '#c2410c', fontWeight: 700, marginTop: '2px' }}>
+                              5-Opt ({itemPat.unattemptedOption}) • Blank: -{formatQuizMark(itemPat.unattemptedNegativeMarks)}
+                            </div>
+                          ) : itemPat.hasFifthOption ? (
+                            <div style={{ fontSize: '0.7rem', color: '#1d4ed8', fontWeight: 700, marginTop: '2px' }}>
+                              5-Opt (A–E)
+                            </div>
+                          ) : null}
                         </td>
 
                         <td style={{ padding: '14px', verticalAlign: 'top' }}>
@@ -8290,6 +8661,11 @@ export default function AdminDashboardPage({
       durationMinutes: 135,
       marksPerQuestion: 4,
       negativeMarks: 1,
+      optionCount: 4,
+      requireFifthOptionForSkip: false,
+      unattemptedOption: DEFAULT_FIFTH_OPTION_KEY,
+      unattemptedOptionLabel: DEFAULT_FIFTH_OPTION_LABEL,
+      unattemptedNegativeMarks: '',
       totalQuestions: 150,
       content: '',
       questions: [],
@@ -8324,6 +8700,7 @@ export default function AdminDashboardPage({
       fullItem.negativeMarks !== undefined && fullItem.negativeMarks !== null && !Number.isNaN(Number(fullItem.negativeMarks))
         ? Math.abs(Number(fullItem.negativeMarks))
         : 1;
+    const patVal = resolveQuizPattern({ ...fullItem, negativeMarks: negVal }, loadedQuestions);
 
     setTsPreviewTab('all');
     setTsPreviewSearch('');
@@ -8341,6 +8718,11 @@ export default function AdminDashboardPage({
       durationMinutes: fullItem.durationMinutes || 135,
       marksPerQuestion: marksVal,
       negativeMarks: negVal,
+      optionCount: patVal.optionCount,
+      requireFifthOptionForSkip: patVal.requireFifthOptionForSkip,
+      unattemptedOption: patVal.unattemptedOption,
+      unattemptedOptionLabel: patVal.unattemptedOptionLabel,
+      unattemptedNegativeMarks: patVal.requireFifthOptionForSkip ? patVal.unattemptedNegativeMarks : '',
       totalQuestions: fullItem.totalQuestions || fullItem.total_questions || (qCount || 150),
       content: fullItem.content || (qCount > 0 ? `// ✅ ${qCount} questions loaded in structured CBT mode.` : ''),
       questions: loadedQuestions,
@@ -8388,7 +8770,15 @@ export default function AdminDashboardPage({
       defaultDurationMinutes: curDur,
       defaultMarks: curMarks,
       defaultNeg: curNeg,
-      defaultTopic: 'General Studies'
+      defaultTopic: 'General Studies',
+      defaultOptionCount: (tsForm.optionCount === 5 || tsForm.requireFifthOptionForSkip ? 5 : 4) as 4 | 5,
+      defaultRequireFifthOptionForSkip: Boolean(tsForm.requireFifthOptionForSkip),
+      defaultUnattemptedOption: tsForm.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY,
+      defaultUnattemptedOptionLabel: tsForm.unattemptedOptionLabel || DEFAULT_FIFTH_OPTION_LABEL,
+      defaultUnattemptedNegativeMarks:
+        tsForm.unattemptedNegativeMarks !== '' && tsForm.unattemptedNegativeMarks !== undefined && !Number.isNaN(Number(tsForm.unattemptedNegativeMarks))
+          ? Math.abs(Number(tsForm.unattemptedNegativeMarks))
+          : curNeg
     };
 
     try {
@@ -8452,6 +8842,13 @@ export default function AdminDashboardPage({
           durationMinutes: parsed.durationMinutes,
           marksPerQuestion: parsed.marksPerQuestion,
           negativeMarks: parsed.negativeMarks,
+          optionCount: parsed.optionCount === 5 || prev.optionCount === 5 || prev.requireFifthOptionForSkip || parsed.requireFifthOptionForSkip ? 5 : 4,
+          requireFifthOptionForSkip: parsed.hasExplicitFifthOptionRule ? parsed.requireFifthOptionForSkip : Boolean(prev.requireFifthOptionForSkip),
+          unattemptedOption: parsed.hasExplicitFifthOptionRule ? parsed.unattemptedOption : (prev.unattemptedOption || DEFAULT_FIFTH_OPTION_KEY),
+          unattemptedOptionLabel: parsed.hasExplicitFifthOptionRule ? parsed.unattemptedOptionLabel : (prev.unattemptedOptionLabel || DEFAULT_FIFTH_OPTION_LABEL),
+          unattemptedNegativeMarks: parsed.hasExplicitFifthOptionRule
+            ? parsed.unattemptedNegativeMarks
+            : (prev.unattemptedNegativeMarks !== '' && prev.unattemptedNegativeMarks !== undefined ? prev.unattemptedNegativeMarks : (prev.requireFifthOptionForSkip ? parsed.negativeMarks : '')),
           totalQuestions: parsed.totalQuestions,
           questions: parsed.questions,
           topicsSummary: parsed.topicsSummary,
@@ -8617,6 +9014,7 @@ export default function AdminDashboardPage({
       tsForm.negativeMarks !== '' && tsForm.negativeMarks !== undefined && tsForm.negativeMarks !== null && !Number.isNaN(Number(tsForm.negativeMarks))
         ? Math.abs(Number(tsForm.negativeMarks))
         : 1;
+    const tsPattern = resolveQuizPattern({ ...tsForm, negativeMarks: neg }, parsedQuestions);
 
     const postData = {
       ...tsForm,
@@ -8634,6 +9032,11 @@ export default function AdminDashboardPage({
       durationMinutes: Number(tsForm.durationMinutes) || 135,
       marksPerQuestion: marks,
       negativeMarks: neg,
+      optionCount: tsPattern.optionCount,
+      requireFifthOptionForSkip: tsPattern.requireFifthOptionForSkip,
+      unattemptedOption: tsPattern.unattemptedOption,
+      unattemptedOptionLabel: tsPattern.unattemptedOptionLabel,
+      unattemptedNegativeMarks: tsPattern.requireFifthOptionForSkip ? tsPattern.unattemptedNegativeMarks : 0,
       totalQuestions: totalQ,
       totalMarks: Number((totalQ * marks).toFixed(2)),
       topicsSummary: statsMeta.topicsSummary,
@@ -8646,7 +9049,7 @@ export default function AdminDashboardPage({
       updatedAt: new Date().toISOString(),
       views: tsForm.views || 180,
       badge: tsForm.badge || 'Live CBT Mock',
-      tags: [tsForm.exam, 'Test Series', 'Mock Test', 'CBT Test', 'Full Length Practice', `${totalQ} Questions`]
+      tags: [tsForm.exam, 'Test Series', 'Mock Test', 'CBT Test', 'Full Length Practice', `${totalQ} Questions`, ...(tsPattern.hasFifthOption ? ['5 Options'] : [])]
     };
 
     const cleanPostData = sanitizeFirestoreData(postData);
@@ -8868,6 +9271,7 @@ export default function AdminDashboardPage({
                 setPreviewPage={setTsPreviewPage}
                 previewPageSize={tsPreviewPageSize}
                 setPreviewPageSize={setTsPreviewPageSize}
+                quizPattern={resolveQuizPattern(tsForm, tsForm.questions)}
               />
 
               {/* Row 1: Title */}
@@ -9236,6 +9640,14 @@ export default function AdminDashboardPage({
                 </div>
               </div>
 
+              <QuizFifthOptionSettings
+                form={tsForm}
+                setForm={setTsForm}
+                isMobile={isMobile}
+                defaultMarks={4}
+                defaultNeg={1}
+              />
+
               {/* HTML SOURCE CODE Textarea */}
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}>
@@ -9451,6 +9863,8 @@ export default function AdminDashboardPage({
                     const examSlug = cleanSlug(item.examSlug || item.exam || 'bssc-cgl');
                     const setSlug = cleanSlug(item.setSlug || item.set || item.slug || 'set1').replace(/[^a-z0-9]/g, '');
                     const liveUrl = item.urlPath || `/test-series/${examSlug}/${setSlug}`;
+                    const tsItemNeg = (item.negativeMarks !== undefined && item.negativeMarks !== null) ? item.negativeMarks : 1;
+                    const tsItemPat = resolveQuizPattern({ ...item, negativeMarks: tsItemNeg }, item.questions);
                     return (
                       <tr
                         key={item.id || item.slug || index}
@@ -9501,6 +9915,15 @@ export default function AdminDashboardPage({
                               <span style={{ color: '#0284c7', marginLeft: '6px' }}>• 📷 {item.totalImagesCount}</span>
                             )}
                           </div>
+                          {tsItemPat.requireFifthOptionForSkip ? (
+                            <div style={{ fontSize: '0.7rem', color: '#c2410c', fontWeight: 700, marginTop: '2px' }}>
+                              5-Opt ({tsItemPat.unattemptedOption}) • Blank: -{formatQuizMark(tsItemPat.unattemptedNegativeMarks)}
+                            </div>
+                          ) : tsItemPat.hasFifthOption ? (
+                            <div style={{ fontSize: '0.7rem', color: '#1d4ed8', fontWeight: 700, marginTop: '2px' }}>
+                              5-Opt (A–E)
+                            </div>
+                          ) : null}
                         </td>
 
                         <td style={{ padding: '14px', verticalAlign: 'top' }}>
