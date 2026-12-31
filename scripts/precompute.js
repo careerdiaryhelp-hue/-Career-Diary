@@ -62,7 +62,35 @@ const __dirname = path.dirname(__filename);
       shortInfo: job.shortInfo || '',
       importantDates: job.importantDates || null,
       secondaryCategories: job.secondaryCategories || [],
+      ...(Array.isArray(job.aliases) && job.aliases.length > 0 ? { aliases: job.aliases } : {}),
     };
+  }
+
+  function compactJobForStaticAsset(job) {
+    if (!job || typeof job !== 'object') return null;
+    const copy = { ...job };
+    // Deduplicate identical htmlContent vs content (~4.7 MiB saved)
+    if (copy.htmlContent && copy.content && copy.htmlContent === copy.content) {
+      delete copy.htmlContent;
+    } else if (!copy.content && copy.htmlContent) {
+      copy.content = copy.htmlContent;
+      delete copy.htmlContent;
+    }
+    // Deduplicate identical base64 image copies (~3.6 MiB saved)
+    const primaryImg = copy.faqImage || copy.postImage || copy.bannerImage || '';
+    if (primaryImg) {
+      copy.faqImage = primaryImg;
+      if (copy.postImage === primaryImg) delete copy.postImage;
+      if (copy.bannerImage === primaryImg) delete copy.bannerImage;
+    }
+    // Deduplicate snake_case mirrors (hydrated back on read in jobsService.js)
+    if (copy.importantLinks && copy.important_links) delete copy.important_links;
+    if (copy.importantDates && copy.important_dates) delete copy.important_dates;
+    if (copy.applicationFee && copy.application_fee) delete copy.application_fee;
+    if (copy.ageLimit && copy.age_limits) delete copy.age_limits;
+    if (copy.vacancyDetails && copy.vacancy_details) delete copy.vacancy_details;
+    if (copy.postName && copy.title && copy.postName === copy.title) delete copy.postName;
+    return copy;
   }
 
   function mergeAndSortJobs(primaryPosts = [], fallbackPosts = []) {
@@ -220,10 +248,22 @@ const __dirname = path.dirname(__filename);
   }
 
   let existingPrecomputedJobs = [];
+  const staticJobsDir = path.join(__dirname, '../public/precomputed/jobs');
+  try {
+    if (fs.existsSync(staticJobsDir)) {
+      const files = fs.readdirSync(staticJobsDir).filter(f => f.endsWith('.json'));
+      for (const f of files) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(path.join(staticJobsDir, f), 'utf8'));
+          if (parsed && parsed.title) existingPrecomputedJobs.push(parsed);
+        } catch (_) {}
+      }
+    }
+  } catch (_) {}
   try {
     const { precomputedFullJobs } = await import('../src/data/precomputed_full.js');
-    if (Array.isArray(precomputedFullJobs)) {
-      existingPrecomputedJobs = precomputedFullJobs;
+    if (Array.isArray(precomputedFullJobs) && precomputedFullJobs.length > 0) {
+      existingPrecomputedJobs = [...existingPrecomputedJobs, ...precomputedFullJobs];
     }
   } catch (_) {}
 
@@ -249,9 +289,23 @@ const __dirname = path.dirname(__filename);
     `export const precomputedSummary = ${JSON.stringify(SORTED_STATIC_SUMMARY)};`
   );
 
+  // Keep precomputed_full.js empty so Cloudflare Worker handler.mjs stays well below the 63.9 MiB limit.
+  // Full per-post JSONs are written as static Cloudflare Assets under public/precomputed/jobs/<id>.json.
+  fs.mkdirSync(staticJobsDir, { recursive: true });
+  const writtenKeys = new Set();
+  for (const job of SORTED_STATIC_JOBS) {
+    if (!job) continue;
+    const key = cleanJobId(job._safeId || job.id || job.slug || job.title);
+    if (!key || writtenKeys.has(key)) continue;
+    writtenKeys.add(key);
+    const compact = compactJobForStaticAsset(job);
+    if (!compact) continue;
+    fs.writeFileSync(path.join(staticJobsDir, `${key}.json`), JSON.stringify(compact));
+  }
+
   fs.writeFileSync(
     path.join(__dirname, '../src/data/precomputed_full.js'),
-    `export const precomputedFullJobs = ${JSON.stringify(SORTED_STATIC_JOBS)};`
+    `export const precomputedFullJobs = [];\n`
   );
 
   // Generate fresh, comprehensive sitemap files for Google Search Console

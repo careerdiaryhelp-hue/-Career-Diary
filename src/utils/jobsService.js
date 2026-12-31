@@ -413,14 +413,81 @@ export function mergeAndSortJobs(primaryPosts = [], fallbackPosts = []) {
 
 import { precomputedSummary } from '../data/precomputed_summary.js';
 
-let FULL_JOBS_CACHE = null;
+const STATIC_JOB_CACHE = new Map();
 
-async function getFullJobs() {
-  if (!FULL_JOBS_CACHE) {
-    const { precomputedFullJobs } = await import('../data/precomputed_full.js');
-    FULL_JOBS_CACHE = precomputedFullJobs;
-  }
-  return FULL_JOBS_CACHE;
+function hydratePrecomputedJob(job) {
+  if (!job || typeof job !== 'object') return job;
+  const content = job.content || job.htmlContent || '';
+  const img = job.faqImage || job.postImage || job.bannerImage || '';
+  return {
+    ...job,
+    content,
+    htmlContent: job.htmlContent || content,
+    faqImage: job.faqImage || img,
+    postImage: job.postImage || img,
+    bannerImage: job.bannerImage || img,
+    importantLinks: job.importantLinks || job.important_links || {},
+    important_links: job.important_links || job.importantLinks || {},
+    importantDates: job.importantDates || job.important_dates || {},
+    important_dates: job.important_dates || job.importantDates || {},
+    applicationFee: job.applicationFee || job.application_fee || {},
+    application_fee: job.application_fee || job.applicationFee || {},
+    ageLimit: job.ageLimit || job.age_limits || {},
+    age_limits: job.age_limits || job.ageLimit || {},
+    vacancyDetails: job.vacancyDetails || job.vacancy_details || [],
+    vacancy_details: job.vacancy_details || job.vacancyDetails || [],
+  };
+}
+
+// Loads a single deduplicated job JSON from Cloudflare Static Assets (0 bytes inside Worker bundle!)
+async function loadStaticFullJobById(rawKey) {
+  const key = cleanJobId(rawKey);
+  if (!key || isIgnoredBotOrAssetSlug(key)) return null;
+  if (STATIC_JOB_CACHE.has(key)) return STATIC_JOB_CACHE.get(key);
+
+  const remember = (job) => {
+    const hydrated = hydratePrecomputedJob(job);
+    if (STATIC_JOB_CACHE.size > 100) STATIC_JOB_CACHE.clear();
+    STATIC_JOB_CACHE.set(key, hydrated);
+    return hydrated;
+  };
+
+  // 1. Cloudflare Workers runtime: read directly from ASSETS binding (zero external HTTP)
+  try {
+    const cfCtx = globalThis[Symbol.for('__cloudflare-context__')];
+    const assets = cfCtx?.env?.ASSETS;
+    if (assets && typeof assets.fetch === 'function') {
+      const assetRes = await assets.fetch(new Request(`https://assets.local/precomputed/jobs/${encodeURIComponent(key)}.json`));
+      if (assetRes && assetRes.ok) {
+        return remember(await assetRes.json());
+      }
+    }
+  } catch (_) {}
+
+  // 2. Node.js build/preview fallback without bundling node:fs into client or Worker chunks
+  try {
+    if (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function') {
+      const fsMod = process.getBuiltinModule('node:fs/promises');
+      const pathMod = process.getBuiltinModule('node:path');
+      if (fsMod && pathMod) {
+        const filePath = pathMod.join(process.cwd(), 'public', 'precomputed', 'jobs', `${key}.json`);
+        const raw = await fsMod.readFile(filePath, 'utf8');
+        return remember(JSON.parse(raw));
+      }
+    }
+  } catch (_) {}
+
+  // 3. Edge-cached HTTP fallback
+  try {
+    const res = await fetch(`https://careerdiary.in/precomputed/jobs/${encodeURIComponent(key)}.json`, {
+      cf: { cacheTtl: 86400, cacheEverything: true }
+    });
+    if (res.ok) {
+      return remember(await res.json());
+    }
+  } catch (_) {}
+
+  return null;
 }
 
 // Server-side fetching helper for Next.js SSR / Static Generation
@@ -448,10 +515,11 @@ export const getJobBySlug = cache(async (slug) => {
 
   const isDraft = (j) => j && (j.status === 'Draft' || j.status === 'draft');
 
-  const fullJobs = await getFullJobs();
+  // Match against lightweight in-memory precomputed summary (zero 18 MiB bundle!)
+  const summaryList = Array.isArray(precomputedSummary) ? precomputedSummary : [];
 
-  // 1. Direct match on clean, slug, title, or aliases in static database
-  let match = fullJobs.find(j => {
+  // 1. Direct match on clean, slug, title, or aliases in static index
+  let match = summaryList.find(j => {
     if (!j) return false;
     if (j._safeId === clean) return true;
     const jId = String(j.id || '').toLowerCase().trim();
@@ -478,7 +546,7 @@ export const getJobBySlug = cache(async (slug) => {
 
     const normClean = stripFiller(clean);
     if (normClean) {
-      match = fullJobs.find(j => {
+      match = summaryList.find(j => {
         if (!j) return false;
         const jSlugNorm = stripFiller(j.slug || j.id);
         return jSlugNorm && jSlugNorm === normClean;
@@ -486,9 +554,9 @@ export const getJobBySlug = cache(async (slug) => {
     }
   }
 
-  // 3. Fallback: Fuzzy match in static jobs
+  // 3. Fallback: Fuzzy match in static index
   if (!match) {
-    match = fullJobs.find(j => {
+    match = summaryList.find(j => {
       if (!j) return false;
       const jId = String(j.id || '').toLowerCase().trim();
       const jSlug = String(j.slug || '').toLowerCase().trim();
@@ -503,30 +571,32 @@ export const getJobBySlug = cache(async (slug) => {
     liveJobs = await fetchFirestoreJobsOnce();
   } catch (_) {}
 
-  // 4. If matched in static jobs: skip per-doc Firestore fetch unless it exists in settings_jobsSummary (or summary not yet loaded)
+  // 4. If matched in static index: fetch its compact static JSON asset + check live Firestore if updated
   if (match) {
-    const matchClean = cleanJobId(match.id || match.slug || clean);
+    const matchClean = cleanJobId(match._safeId || match.id || match.slug || clean);
     const shouldCheckLive = !isJobsSummaryLoaded() || hasJobInFirestoreSummary(clean) || (matchClean && hasJobInFirestoreSummary(matchClean));
+    const staticFull = await loadStaticFullJobById(matchClean || clean);
+    const baseJob = staticFull || match;
     if (shouldCheckLive) {
       try {
         const liveDoc = await fetchFirestoreJobById(matchClean || clean);
         if (liveDoc) {
           if (isDraft(liveDoc)) return null;
           return {
-            ...match,
+            ...baseJob,
             ...liveDoc,
-            content: liveDoc.content || liveDoc.htmlContent || match.content,
-            htmlContent: liveDoc.htmlContent || liveDoc.content || match.htmlContent,
-            faqImage: liveDoc.faqImage || liveDoc.postImage || liveDoc.bannerImage || match.faqImage || '',
-            postImage: liveDoc.postImage || liveDoc.faqImage || liveDoc.bannerImage || match.postImage || '',
-            bannerImage: liveDoc.bannerImage || liveDoc.faqImage || liveDoc.postImage || match.bannerImage || '',
-            faqImageLink: liveDoc.faqImageLink || match.faqImageLink || '',
-            faqImageCaption: liveDoc.faqImageCaption || match.faqImageCaption || '',
+            content: liveDoc.content || liveDoc.htmlContent || baseJob.content,
+            htmlContent: liveDoc.htmlContent || liveDoc.content || baseJob.htmlContent,
+            faqImage: liveDoc.faqImage || liveDoc.postImage || liveDoc.bannerImage || baseJob.faqImage || '',
+            postImage: liveDoc.postImage || liveDoc.faqImage || liveDoc.bannerImage || baseJob.postImage || '',
+            bannerImage: liveDoc.bannerImage || liveDoc.faqImage || liveDoc.postImage || baseJob.bannerImage || '',
+            faqImageLink: liveDoc.faqImageLink || baseJob.faqImageLink || '',
+            faqImageCaption: liveDoc.faqImageCaption || baseJob.faqImageCaption || '',
           };
         }
       } catch (_) {}
     }
-    return isDraft(match) ? null : match;
+    return isDraft(baseJob) ? null : baseJob;
   }
 
   // 5. Check edge-cached live jobs summary (covers custom slugs & newly published posts without extra queries)
