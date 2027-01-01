@@ -4,6 +4,7 @@ import { getAllExamSlugs, getQuizSetsByExam } from '../../../data/quizRegistry';
 import { fetchTestSeriesOnce } from '../../../firebase';
 import { notFound } from 'next/navigation';
 import { Metadata } from 'next';
+import { getCurrentYearIST } from '../../../utils/year';
 
 export const dynamicParams = true;
 export const revalidate = 3600;
@@ -47,7 +48,7 @@ export async function generateMetadata({
   }
 
   const examName = sets[0].exam || 'Govt Exam';
-  const title = `${examName} Free Online Test Series & Mock Tests 2026 | Full Syllabus Practice - Career Diary`;
+  const title = `${examName} Free Online Test Series & Mock Tests ${getCurrentYearIST()} | Full Syllabus Practice - Career Diary`;
   const description = `Practice free online mock tests for ${examName}. Full-length practice sets with real-time CBT timer, negative marking, scorecard and step-by-step Hindi/English solutions.`;
   const url = `https://careerdiary.in/test-series/${exam}`;
 

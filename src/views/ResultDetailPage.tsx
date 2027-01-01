@@ -5,6 +5,7 @@ import AdSenseBanner, { DisplayAd, InPostAd, InArticleAd1100, MultiplexAd } from
 import AutoFAQSection from '../components/AutoFAQSection';
 import PostFooterSection from '../components/PostFooterSection';
 import { sanitizeImportantLinksMap } from '../utils/linkUtils';
+import { getCurrentYearIST } from '../utils/year';
 
 export default function ResultDetailPage({ job, onBack }) {
   if (!job) return null;
@@ -129,7 +130,7 @@ export default function ResultDetailPage({ job, onBack }) {
         <table className="sr-table" style={{ marginBottom: '24px' }}>
           <tbody>
             <tr>
-              <td className="sr-table-subheading">How To Check &amp; Download {job.title} Result 2026</td>
+              <td className="sr-table-subheading">How To Check &amp; Download {job.title} Result <span suppressHydrationWarning>{getCurrentYearIST()}</span></td>
             </tr>
             <tr>
               <td>

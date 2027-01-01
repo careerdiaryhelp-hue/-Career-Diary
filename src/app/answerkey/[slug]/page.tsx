@@ -3,6 +3,7 @@ import { getJobBySlug, getAllJobsServer, getTopRecentJobsSummary, getSocialImage
 import JobDetailWrapper from '../../../components/JobDetailWrapper';
 import { notFound, redirect } from 'next/navigation';
 import { resolveDestinationUrl } from '../../../utils/redirectService';
+import { getCurrentYearIST } from '../../../utils/year';
 
 export const revalidate = 3600; // 1-hour edge cache protects Firestore quota
 
@@ -25,7 +26,7 @@ export async function generateMetadata({ params }) {
   }
 
   const title = `${job.title} – Official Answer Key & Objection Link | Career Diary`;
-  const description = `${job.title} 2026. Download official answer keys, question papers, and raise objections on Career Diary.`;
+  const description = `${job.title} ${getCurrentYearIST()}. Download official answer keys, question papers, and raise objections on Career Diary.`;
   const url = `https://careerdiary.in/answerkey/${slug}`;
   const socialImage = getSocialImageUrl(job, slug);
 

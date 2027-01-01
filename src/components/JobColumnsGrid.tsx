@@ -2,6 +2,7 @@
 import React from 'react';
 import { ALL_COLUMNS, getJobsForCategory, getJobUrl, getJobBadgeInfo } from '../data/categoryHelpers.js';
 import HomeColumnInfeedAd from './HomeColumnInfeedAd';
+import { getCurrentYearIST } from '../utils/year';
 
 const GRID_DISPLAY_SLOTS = ['6233897431', '7208581106', '1202522135'];
 
@@ -131,7 +132,7 @@ export default function JobColumnsGrid({
       key: currentCategory,
       title: currentCategory,
       slug: `/${currentCategory.toLowerCase().replace(/\s+/g, '-')}`,
-      singleTitle: `${currentCategory} 2026`,
+      singleTitle: `${currentCategory} ${getCurrentYearIST()}`,
       colorClass: 'col-darkred',
     };
 

@@ -5,6 +5,7 @@ import AdminDashboardPage from '../../views/AdminDashboardPage';
 import AdminLoginPage from '../../views/AdminLoginPage';
 import { getInitialJobs } from '../../data/initialJobs';
 import { mergeAndSortJobs, buildFeaturedSlotsPayload, TOP_FORM_SLOT_INDEX } from '../../utils/jobsService';
+import { getCurrentYearIST } from '../../utils/year';
 import {
   publishJobToFirestore,
   deleteJobFromFirestore,
@@ -66,13 +67,15 @@ function writeAdminJobsCache(list) {
   }
 }
 
+const DEFAULT_CAT_YEAR = getCurrentYearIST();
+
 const DEFAULT_CATEGORIES = [
-  { id: '3', name: 'Latest Jobs', subtitle: 'Latest Job 2026 @Careerdiary', slug: '/latest-jobs', order: 1, seoTitle: 'Latest Jobs 2026', seoDescription: 'Latest Government Jobs, Notifications, Apply Online...' },
-  { id: '2', name: 'Admit Card', subtitle: 'Latest Exams Admit Card 2026 - Download Admit Card ,Exam Date& Online | [Career Diary 2026]', slug: '/admit-card', order: 2, seoTitle: 'Admit Cards 2026', seoDescription: 'Get the latest updates on admit cards and hall tickets. Download your exam call letters for SSC, Banking, Railways, and...' },
-  { id: '1', name: 'Results', subtitle: 'Latest Exam Results 2026 - Check Merit Lists & Cut-Off Marks Online | [Career Diary 2026]', slug: '/results', order: 3, seoTitle: 'Results 2026', seoDescription: 'Download the [Result Pdf] All Result 2026 here. Download," "Direct Link," "Live," "Official." Get the direct link, exam date,...' },
-  { id: '4', name: 'Answer Key', subtitle: 'Official Answer Keys', slug: '/answer-key', order: 4, seoTitle: 'Answer Key 2026', seoDescription: 'Download official answer keys and response sheets...' },
-  { id: '5', name: 'Syllabus', subtitle: 'Exam Syllabus & Pattern', slug: '/syllabus', order: 5, seoTitle: 'Exam Syllabus 2026', seoDescription: 'Detailed exam syllabus and selection process...' },
-  { id: '6', name: 'Admission', subtitle: 'Admission Notices', slug: '/admission', order: 6, seoTitle: 'Admissions 2026', seoDescription: 'College, University, and School admissions 2026...' },
+  { id: '3', name: 'Latest Jobs', subtitle: `Latest Job ${DEFAULT_CAT_YEAR} @Careerdiary`, slug: '/latest-jobs', order: 1, seoTitle: `Latest Jobs ${DEFAULT_CAT_YEAR}`, seoDescription: 'Latest Government Jobs, Notifications, Apply Online...' },
+  { id: '2', name: 'Admit Card', subtitle: `Latest Exams Admit Card ${DEFAULT_CAT_YEAR} - Download Admit Card ,Exam Date& Online | [Career Diary ${DEFAULT_CAT_YEAR}]`, slug: '/admit-card', order: 2, seoTitle: `Admit Cards ${DEFAULT_CAT_YEAR}`, seoDescription: 'Get the latest updates on admit cards and hall tickets. Download your exam call letters for SSC, Banking, Railways, and...' },
+  { id: '1', name: 'Results', subtitle: `Latest Exam Results ${DEFAULT_CAT_YEAR} - Check Merit Lists & Cut-Off Marks Online | [Career Diary ${DEFAULT_CAT_YEAR}]`, slug: '/results', order: 3, seoTitle: `Results ${DEFAULT_CAT_YEAR}`, seoDescription: `Download the [Result Pdf] All Result ${DEFAULT_CAT_YEAR} here. Download," "Direct Link," "Live," "Official." Get the direct link, exam date,...` },
+  { id: '4', name: 'Answer Key', subtitle: 'Official Answer Keys', slug: '/answer-key', order: 4, seoTitle: `Answer Key ${DEFAULT_CAT_YEAR}`, seoDescription: 'Download official answer keys and response sheets...' },
+  { id: '5', name: 'Syllabus', subtitle: 'Exam Syllabus & Pattern', slug: '/syllabus', order: 5, seoTitle: `Exam Syllabus ${DEFAULT_CAT_YEAR}`, seoDescription: 'Detailed exam syllabus and selection process...' },
+  { id: '6', name: 'Admission', subtitle: 'Admission Notices', slug: '/admission', order: 6, seoTitle: `Admissions ${DEFAULT_CAT_YEAR}`, seoDescription: `College, University, and School admissions ${DEFAULT_CAT_YEAR}...` },
 ];
 
 // Removed DEFAULT_BREAKING_NEWS so it's fully dynamic

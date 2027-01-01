@@ -8,6 +8,7 @@ import { DisplayAd, SidebarAd, InFeedAd } from './AdSenseBanner';
 import { fetchCurrentAffairsOnce, fetchExamFiltersOnce, cleanJobId } from '../firebase';
 import { formatQuizMark, resolveQuizPattern } from '../utils/quizPattern';
 import ExamFilterBar from './ExamFilterBar';
+import { getCurrentYearIST } from '../utils/year';
 import {
   DEFAULT_EXAM_FILTERS,
   buildExamFilterOptions,
@@ -202,7 +203,7 @@ export default function CurrentAffairsListingClient({ initialPosts = [] }: { ini
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', color: '#64748b', marginBottom: '16px' }}>
           <a href="/" style={{ color: '#2563eb', textDecoration: 'none' }}>Home</a>
           <span>/</span>
-          <span style={{ color: '#0f172a', fontWeight: 600 }}>Current Affairs 2026</span>
+          <span style={{ color: '#0f172a', fontWeight: 600 }}>Current Affairs <span suppressHydrationWarning>{getCurrentYearIST()}</span></span>
         </div>
 
         {/* Top AdSense Display Ad */}
@@ -228,7 +229,7 @@ export default function CurrentAffairsListingClient({ initialPosts = [] }: { ini
               <Flame size={14} color="#f59e0b" /> Daily Live GK & Current Affairs
             </div>
             <h1 style={{ fontFamily: 'Outfit, sans-serif', fontSize: 'clamp(1.5rem, 4vw, 2.2rem)', fontWeight: 800, margin: '0 0 10px 0', lineHeight: 1.25 }}>
-              Today Current Affairs & GK Questions 2026
+              Today Current Affairs & GK Questions <span suppressHydrationWarning>{getCurrentYearIST()}</span>
             </h1>
             <p style={{ margin: 0, fontSize: 'clamp(0.9rem, 2.5vw, 1.05rem)', color: '#e0f2fe', maxWidth: '800px', lineHeight: 1.6 }}>
               दैनिक समसामयिकी (Current Affairs), राष्ट्रीय एवं अंतर्राष्ट्रीय घटनाक्रम, योजनाएं, खेलकूद, पुरस्कार तथा प्रतियोगी परीक्षाओं (SSC, BSSC, Railway, Banking, UPSC) के लिए महत्वपूर्ण बहुविकल्पीय प्रश्न (MCQs) विस्तृत उत्तर सहित।
@@ -564,11 +565,11 @@ export default function CurrentAffairsListingClient({ initialPosts = [] }: { ini
               </h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 <a href="/latest-jobs" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#334155', textDecoration: 'none', fontSize: '0.9rem', padding: '6px 0', borderBottom: '1px solid #f1f5f9' }}>
-                  <span>💼 Latest Govt Jobs 2026</span>
+                  <span>💼 Latest Govt Jobs <span suppressHydrationWarning>{getCurrentYearIST()}</span></span>
                   <ArrowRight size={14} color="#94a3b8" />
                 </a>
                 <a href="/admit-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#334155', textDecoration: 'none', fontSize: '0.9rem', padding: '6px 0', borderBottom: '1px solid #f1f5f9' }}>
-                  <span>🎟️ Admit Cards 2026</span>
+                  <span>🎟️ Admit Cards <span suppressHydrationWarning>{getCurrentYearIST()}</span></span>
                   <ArrowRight size={14} color="#94a3b8" />
                 </a>
                 <a href="/results" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#334155', textDecoration: 'none', fontSize: '0.9rem', padding: '6px 0', borderBottom: '1px solid #f1f5f9' }}>

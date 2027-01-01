@@ -5,6 +5,7 @@ import AdSenseBanner, { DisplayAd, InPostAd, InArticleAd1100, MultiplexAd } from
 import AutoFAQSection from '../components/AutoFAQSection';
 import PostFooterSection from '../components/PostFooterSection';
 import { sanitizeImportantLinksMap } from '../utils/linkUtils';
+import { getCurrentYearIST } from '../utils/year';
 
 export default function AdmissionDetailPage({ job, onBack }) {
   if (!job) return null;
@@ -148,13 +149,13 @@ export default function AdmissionDetailPage({ job, onBack }) {
         <table className="sr-table" style={{ marginBottom: '24px' }}>
           <tbody>
             <tr>
-              <td className="sr-table-subheading">How To Register &amp; Apply For {job.title} Online 2026</td>
+              <td className="sr-table-subheading">How To Register &amp; Apply For {job.title} Online <span suppressHydrationWarning>{getCurrentYearIST()}</span></td>
             </tr>
             <tr>
               <td>
                 <ol style={{ paddingLeft: '20px', lineHeight: '1.8', margin: 0 }}>
                   <li>Visit the official portal of {job.organization || 'the University / Board'}.</li>
-                  <li>Click on the Online Admission 2026 / Counseling Portal link.</li>
+                  <li>Click on the Online Admission <span suppressHydrationWarning>{getCurrentYearIST()}</span> / Counseling Portal link.</li>
                   <li>Alternatively, click on the direct 'Apply Online' link given in the Admission Portal Links table below.</li>
                   <li>Complete basic registration by entering Candidate Name, Email ID, Mobile Number, and Password.</li>
                   <li>Fill academic qualifications, upload photo &amp; signature, and select preferred college choices.</li>

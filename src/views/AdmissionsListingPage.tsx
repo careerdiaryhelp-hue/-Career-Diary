@@ -1,8 +1,10 @@
 'use client';
 import React from 'react';
 import { GraduationCap, Calendar, IndianRupee, ArrowRight, Building2, BookOpen, ShieldCheck } from 'lucide-react';
+import { getCurrentYearIST } from '../utils/year';
 
 export default function AdmissionsListingPage({ jobs, onSelectJob }) {
+  const currentYear = getCurrentYearIST();
   const admissionsList = jobs.filter(j => (j.category || '').toUpperCase().includes('ADMISSION'));
 
   return (
@@ -15,7 +17,7 @@ export default function AdmissionsListingPage({ jobs, onSelectJob }) {
           </div>
           <div>
             <h1 style={{ fontSize: '1.6rem', fontWeight: '700', color: 'var(--text-heading)', margin: 0 }}>
-              College & University Admission Notifications 2026
+              College & University Admission Notifications <span suppressHydrationWarning>{currentYear}</span>
             </h1>
             <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', margin: 0 }}>
               Apply Online for IIT GATE 2027, IIT JAM, Bihar STET, UP DElEd, IIM CAT, CLAT, CUET & State Entrance Exams.
@@ -54,7 +56,7 @@ export default function AdmissionsListingPage({ jobs, onSelectJob }) {
           >
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                <span className="badge badge-orange">ADMISSION 2026</span>
+                <span className="badge badge-orange">ADMISSION <span suppressHydrationWarning>{currentYear}</span></span>
                 {item.badge && <span className="badge badge-pink">{item.badge}</span>}
               </div>
 

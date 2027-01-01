@@ -30,6 +30,7 @@ import {
   formatQuizMarkRule,
   isOptionSafeSkip
 } from '../utils/quizPattern';
+import { getCurrentYearIST } from '../utils/year';
 import {
   Clock, CheckCircle2, XCircle, Award, RotateCcw, ArrowRight, ArrowLeft,
   Bookmark, Flag, HelpCircle, Check, Eye, EyeOff, Trophy, AlertTriangle,
@@ -496,7 +497,7 @@ export default function PyqQuizClient({
                 {activePost.title}
               </h1>
               <div style={{ fontSize: '0.85rem', color: '#d1fae5', display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
-                <span>📅 Date: {activePost.date || (activePost.postDate ? activePost.postDate.split('|')[0].trim() : '2026')}</span>
+                <span>📅 Date: <span suppressHydrationWarning>{activePost.date || (activePost.postDate ? activePost.postDate.split('|')[0].trim() : getCurrentYearIST())}</span></span>
                 <span>⏱️ Time: {durationMinutes} Mins</span>
                 <span>
                   📊 {totalQuestions} MCQs • +{posMarkLabel} / -{negMarkLabel}

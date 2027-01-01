@@ -118,7 +118,7 @@ export async function generateMetadata({
     ? set.questions.length
     : (set.totalQuestions || set.total_questions || 150);
 
-  const title = `${set.title} 2026 – Free Online Test Series & Practice Set | Career Diary`;
+  const title = `${set.title} ${new Intl.DateTimeFormat('en-IN', { year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date())} – Free Online Test Series & Practice Set | Career Diary`;
   const description = `${set.subtitle || set.description || `${qCount} Questions CBT Mock Test`}. Practice ${qCount} questions for ${set.exam || 'Govt Exam'} with real-time CBT timer, negative marking (+4 / -1), and bilingual step-by-step solutions on Career Diary.`;
   const url = `https://careerdiary.in${set.urlPath || `/test-series/${exam}/${setParam}`}`;
 
