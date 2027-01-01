@@ -5,9 +5,22 @@ import { getJobUrl } from '../data/categoryHelpers.js';
 
 export default function TopTicker({ jobs = [], breakingNews = [], onSelectJob }) {
   const [today, setToday] = React.useState('');
+  const [currentYear, setCurrentYear] = React.useState(() => {
+    try {
+      return new Intl.DateTimeFormat('en-IN', { year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date());
+    } catch (_) {
+      return String(new Date().getFullYear());
+    }
+  });
 
   React.useEffect(() => {
-    setToday(new Date().toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }).replace(/\//g, '-'));
+    const now = new Date();
+    setToday(now.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }).replace(/\//g, '-'));
+    try {
+      setCurrentYear(new Intl.DateTimeFormat('en-IN', { year: 'numeric', timeZone: 'Asia/Kolkata' }).format(now));
+    } catch (_) {
+      setCurrentYear(String(now.getFullYear()));
+    }
   }, []);
 
   const tickerJobs = useMemo(() => {
@@ -230,7 +243,7 @@ export default function TopTicker({ jobs = [], breakingNews = [], onSelectJob })
                   marginTop: '4px',
                   fontFamily: 'Outfit, sans-serif'
                 }}>
-                  Today Current Affairs 2026 – Read Daily GK Notes & Live Updates
+                  Today Current Affairs <span suppressHydrationWarning>{currentYear}</span> – Read Daily GK Notes & Live Updates
                 </div>
               </div>
             </div>
@@ -260,11 +273,11 @@ export default function TopTicker({ jobs = [], breakingNews = [], onSelectJob })
       {/* 3. Portal Headline, Social Links & 3-Line Moving Marquee (Exact Sarkari Result Layout) */}
       <div className="container sr-top-section">
         <h1 className="sr-portal-title">
-          Career Diary 2026 – CareerDiary.in – Career Diary Official
+          Career Diary <span suppressHydrationWarning>{currentYear}</span> – CareerDiary.in – Career Diary Official
         </h1>
 
         <p className="sr-welcome-text">
-          Welcome to No. 1 Education Portal Official Career Diary 2026 CareerDiary.in | Trusted by Millions
+          Welcome to No. 1 Education Portal Official Career Diary <span suppressHydrationWarning>{currentYear}</span> CareerDiary.in | Trusted by Millions
         </p>
 
         <p className="sr-app-links">

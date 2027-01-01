@@ -2,6 +2,14 @@
 import React, { useState } from 'react';
 import { Lock, Key, ShieldCheck, BookmarkCheck, Eye, EyeOff } from 'lucide-react';
 
+function getCurrentYearIST() {
+  try {
+    return new Intl.DateTimeFormat('en-IN', { year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date());
+  } catch {
+    return String(new Date().getFullYear());
+  }
+}
+
 export default function AdminLoginPage({ onLoginSuccess, onLogin, onCancel }) {
   const [passcode, setPasscode] = useState('');
   const [error, setError] = useState('');
@@ -175,7 +183,7 @@ export default function AdminLoginPage({ onLoginSuccess, onLogin, onCancel }) {
 
         {/* Footer */}
         <p style={{ textAlign: 'center', color: '#334155', fontSize: '0.78rem', marginTop: '20px' }}>
-          © 2026 Career Diary Help · Admin Area
+          © <span suppressHydrationWarning>{getCurrentYearIST()}</span> Career Diary Help · Admin Area
         </p>
       </div>
     </div>

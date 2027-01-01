@@ -3,13 +3,21 @@ import Script from "next/script";
 import AdSenseScript from "../components/AdSenseScript";
 import WebAdScripts from "../components/WebAdScripts";
 
+const currentYear = (() => {
+  try {
+    return new Intl.DateTimeFormat('en-IN', { year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date());
+  } catch {
+    return String(new Date().getFullYear());
+  }
+})();
+
 export const metadata = {
   metadataBase: new URL('https://careerdiary.in'),
   title: {
     default: "CAREER DIARY • GOVT JOB PORTAL | CareerDiary.in",
     template: "%s"
   },
-  description: "Career Diary (careerdiary.in) - India's most trusted portal for Latest Govt Jobs, Admit Cards, Answer Keys, Results, Syllabus & Admission Notifications 2026.",
+  description: `Career Diary (careerdiary.in) - India's most trusted portal for Latest Govt Jobs, Admit Cards, Answer Keys, Results, Syllabus & Admission Notifications ${currentYear}.`,
   icons: {
     icon: "/image.png",
     apple: "/image.png",
@@ -18,14 +26,14 @@ export const metadata = {
     siteName: "Career Diary",
     type: "website",
     title: "CAREER DIARY • GOVT JOB PORTAL",
-    description: "Latest Indian Govt Jobs, Admit Cards, Answer Keys, Results, Syllabus & Admission Notifications 2026.",
+    description: `Latest Indian Govt Jobs, Admit Cards, Answer Keys, Results, Syllabus & Admission Notifications ${currentYear}.`,
     url: "https://careerdiary.in/",
     images: [{ url: "/image.png" }],
   },
   twitter: {
     card: "summary",
     title: "CAREER DIARY • GOVT JOB PORTAL",
-    description: "Latest Indian Govt Jobs, Admit Cards, Answer Keys, Results, Syllabus & Admission Notifications 2026.",
+    description: `Latest Indian Govt Jobs, Admit Cards, Answer Keys, Results, Syllabus & Admission Notifications ${currentYear}.`,
     images: ["/image.png"],
   },
   other: {

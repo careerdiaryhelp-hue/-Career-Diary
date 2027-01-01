@@ -1,7 +1,16 @@
 'use client';
 import React from 'react';
 
+function getCurrentYearIST() {
+  try {
+    return new Intl.DateTimeFormat('en-IN', { year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date());
+  } catch (_) {
+    return String(new Date().getFullYear());
+  }
+}
+
 export default function Footer() {
+  const currentYear = getCurrentYearIST();
   return (
     <footer className="main-footer">
       <div className="container footer-content">
@@ -46,7 +55,7 @@ export default function Footer() {
         <div className="footer-col">
           <h4>Quick Categories</h4>
           <ul>
-            <li><a href="/latest-jobs">Latest Jobs 2025-2026</a></li>
+            <li><a href="/latest-jobs">Latest Jobs <span suppressHydrationWarning>{currentYear}</span></a></li>
             <li><a href="/admit-card">Hall Ticket &amp; Admit Cards</a></li>
             <li><a href="/results">Results &amp; Answer Key</a></li>
             <li><a href="/syllabus">Exam Pattern &amp; Syllabus</a></li>
@@ -69,7 +78,7 @@ export default function Footer() {
 
       <div className="footer-bottom">
         <div className="container footer-bottom-inner">
-          <p>© 2025-2026 <strong>Career Diary Help</strong>. All Rights Reserved. Not affiliated with any official government organization.</p>
+          <p>© 2025-<span suppressHydrationWarning>{currentYear}</span> <strong>Career Diary Help</strong>. All Rights Reserved. Not affiliated with any official government organization.</p>
           <div className="footer-bottom-links">
             <a href="/privacy-policy">Privacy Policy</a> |&nbsp;
             <a href="/terms">Terms &amp; Conditions</a> |&nbsp;
