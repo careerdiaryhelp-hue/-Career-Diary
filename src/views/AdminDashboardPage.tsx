@@ -78,6 +78,9 @@ import {
   ensureFifthOptionOnQuestion,
   countQuestionsWithCorrectOption,
   formatQuizMark,
+  formatQuizMarkRule,
+  parseQuizMarkValue,
+  areQuizMarksEqual,
   isOptionSafeSkip
 } from '../utils/quizPattern';
 
@@ -6614,8 +6617,8 @@ export default function AdminDashboardPage({
         ? Number(caForm.marksPerQuestion)
         : 1;
     const neg =
-      caForm.negativeMarks !== '' && caForm.negativeMarks !== undefined && caForm.negativeMarks !== null && !Number.isNaN(Number(caForm.negativeMarks))
-        ? Math.abs(Number(caForm.negativeMarks))
+      caForm.negativeMarks !== '' && caForm.negativeMarks !== undefined && caForm.negativeMarks !== null
+        ? parseQuizMarkValue(caForm.negativeMarks, 0.25)
         : 0.25;
     const caPattern = resolveQuizPattern({ ...caForm, negativeMarks: neg }, parsedQuestions);
     const totalQ = parsedQuestions.length > 0 ? parsedQuestions.length : (Number(caForm.totalQuestions) || 50);
@@ -6697,9 +6700,9 @@ export default function AdminDashboardPage({
         ? caForm.marksPerQuestion
         : 1;
     const caNegLabel =
-      caForm.negativeMarks !== '' && caForm.negativeMarks !== undefined && !Number.isNaN(Number(caForm.negativeMarks))
-        ? caForm.negativeMarks
-        : 0.25;
+      caForm.negativeMarks !== '' && caForm.negativeMarks !== undefined
+        ? formatQuizMarkRule(caForm.negativeMarks)
+        : '0.25';
     const caTrim = (caForm.content || '').trim();
     const caIsHtmlContent = Boolean(caTrim && !caTrim.startsWith('[') && !caTrim.startsWith('{') && !caTrim.startsWith('// ✅'));
 
@@ -7191,8 +7194,8 @@ export default function AdminDashboardPage({
                       { label: '½', ratio: 0.5 },
                     ].map((preset) => {
                       const base = Number(caForm.marksPerQuestion) || 1;
-                      const val = Number((base * preset.ratio).toFixed(2));
-                      const active = Number(caForm.negativeMarks) === val;
+                      const val = Number((base * preset.ratio).toFixed(4));
+                      const active = areQuizMarksEqual(caForm.negativeMarks, val);
                       return (
                         <button
                           key={preset.label}
@@ -7965,8 +7968,8 @@ export default function AdminDashboardPage({
         ? Number(pyqForm.marksPerQuestion)
         : 1;
     const neg =
-      pyqForm.negativeMarks !== '' && pyqForm.negativeMarks !== undefined && pyqForm.negativeMarks !== null && !Number.isNaN(Number(pyqForm.negativeMarks))
-        ? Math.abs(Number(pyqForm.negativeMarks))
+      pyqForm.negativeMarks !== '' && pyqForm.negativeMarks !== undefined && pyqForm.negativeMarks !== null
+        ? parseQuizMarkValue(pyqForm.negativeMarks, 0.25)
         : 0.25;
     const pyqPattern = resolveQuizPattern({ ...pyqForm, negativeMarks: neg }, parsedQuestions);
     const totalQ = parsedQuestions.length > 0 ? parsedQuestions.length : (Number(pyqForm.totalQuestions) || 50);
@@ -8052,9 +8055,9 @@ export default function AdminDashboardPage({
         ? pyqForm.marksPerQuestion
         : 1;
     const pyqNegLabel =
-      pyqForm.negativeMarks !== '' && pyqForm.negativeMarks !== undefined && !Number.isNaN(Number(pyqForm.negativeMarks))
-        ? pyqForm.negativeMarks
-        : 0.25;
+      pyqForm.negativeMarks !== '' && pyqForm.negativeMarks !== undefined
+        ? formatQuizMarkRule(pyqForm.negativeMarks)
+        : '0.25';
     const pyqTrim = (pyqForm.content || '').trim();
     const pyqIsHtmlContent = Boolean(pyqTrim && !pyqTrim.startsWith('[') && !pyqTrim.startsWith('{') && !pyqTrim.startsWith('// ✅'));
 
@@ -8565,8 +8568,8 @@ export default function AdminDashboardPage({
                       { label: '½', ratio: 0.5 },
                     ].map((preset) => {
                       const base = Number(pyqForm.marksPerQuestion) || 1;
-                      const val = Number((base * preset.ratio).toFixed(2));
-                      const active = Number(pyqForm.negativeMarks) === val;
+                      const val = Number((base * preset.ratio).toFixed(4));
+                      const active = areQuizMarksEqual(pyqForm.negativeMarks, val);
                       return (
                         <button
                           key={preset.label}
@@ -9356,8 +9359,8 @@ export default function AdminDashboardPage({
         ? Number(tsForm.marksPerQuestion)
         : 4;
     const neg =
-      tsForm.negativeMarks !== '' && tsForm.negativeMarks !== undefined && tsForm.negativeMarks !== null && !Number.isNaN(Number(tsForm.negativeMarks))
-        ? Math.abs(Number(tsForm.negativeMarks))
+      tsForm.negativeMarks !== '' && tsForm.negativeMarks !== undefined && tsForm.negativeMarks !== null
+        ? parseQuizMarkValue(tsForm.negativeMarks, 1)
         : 1;
     const tsPattern = resolveQuizPattern({ ...tsForm, negativeMarks: neg }, parsedQuestions);
 
@@ -9445,9 +9448,9 @@ export default function AdminDashboardPage({
         ? tsForm.marksPerQuestion
         : 4;
     const tsNegLabel =
-      tsForm.negativeMarks !== '' && tsForm.negativeMarks !== undefined && !Number.isNaN(Number(tsForm.negativeMarks))
-        ? tsForm.negativeMarks
-        : 1;
+      tsForm.negativeMarks !== '' && tsForm.negativeMarks !== undefined
+        ? formatQuizMarkRule(tsForm.negativeMarks)
+        : '1';
     const tsTrim = (tsForm.content || '').trim();
     const tsIsHtmlContent = Boolean(tsTrim && !tsTrim.startsWith('[') && !tsTrim.startsWith('{') && !tsTrim.startsWith('// ✅'));
 
@@ -10066,8 +10069,8 @@ export default function AdminDashboardPage({
                       { label: '½', ratio: 0.5 },
                     ].map((preset) => {
                       const base = Number(tsForm.marksPerQuestion) || 1;
-                      const val = Number((base * preset.ratio).toFixed(2));
-                      const active = Number(tsForm.negativeMarks) === val;
+                      const val = Number((base * preset.ratio).toFixed(4));
+                      const active = areQuizMarksEqual(tsForm.negativeMarks, val);
                       return (
                         <button
                           key={preset.label}

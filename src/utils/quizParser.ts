@@ -4,7 +4,8 @@ import {
   OPTION_LETTERS,
   normalizeOptionKey,
   normalizeOptionsMapWithFifth,
-  questionsHaveFifthOption
+  questionsHaveFifthOption,
+  parseQuizMarkValue
 } from './quizPattern';
 
 export interface ParsedQuestion {
@@ -375,8 +376,8 @@ export function parseQuizJson(
 
   const defaultNeg = options?.defaultNeg ?? (mode === 'test-series' ? 1 : 0.25);
   const parsedWrong = raw.marking?.wrong ?? raw.negativeMarks ?? raw.negative_marks ?? raw.penalty;
-  const neg = (parsedWrong !== undefined && parsedWrong !== null && parsedWrong !== '' && !Number.isNaN(Number(parsedWrong)))
-    ? Math.abs(Number(parsedWrong))
+  const neg = (parsedWrong !== undefined && parsedWrong !== null && parsedWrong !== '')
+    ? parseQuizMarkValue(parsedWrong, defaultNeg)
     : defaultNeg;
 
   const rawUnattemptedPenalty =
@@ -393,7 +394,10 @@ export function parseQuizJson(
     rawUnattemptedPenalty !== undefined &&
     rawUnattemptedPenalty !== null &&
     rawUnattemptedPenalty !== '' &&
-    !Number.isNaN(Number(rawUnattemptedPenalty));
+    Number.isFinite(parseQuizMarkValue(rawUnattemptedPenalty, Number.NaN));
+  const parsedUnattemptedPenalty = hasExplicitUnattemptedPenalty
+    ? parseQuizMarkValue(rawUnattemptedPenalty, 0)
+    : 0;
   const explicitRequireRaw =
     raw.requireFifthOptionForSkip ??
     raw.require_fifth_option ??
@@ -403,11 +407,11 @@ export function parseQuizJson(
     raw.unattempted_option_required ??
     raw.fifth_option_rule;
   const hasExplicitFifthOptionRule =
-    explicitRequireRaw !== undefined && explicitRequireRaw !== null ||
-    (hasExplicitUnattemptedPenalty && Math.abs(Number(rawUnattemptedPenalty)) > 0);
+    (explicitRequireRaw !== undefined && explicitRequireRaw !== null) ||
+    (hasExplicitUnattemptedPenalty && parsedUnattemptedPenalty > 0);
   const requireFifthOptionForSkip = explicitRequireRaw !== undefined && explicitRequireRaw !== null
     ? Boolean(explicitRequireRaw)
-    : (hasExplicitUnattemptedPenalty && Math.abs(Number(rawUnattemptedPenalty)) > 0
+    : (hasExplicitUnattemptedPenalty && parsedUnattemptedPenalty > 0
         ? true
         : Boolean(options?.defaultRequireFifthOptionForSkip));
 
@@ -426,7 +430,7 @@ export function parseQuizJson(
 
   const defaultUnattemptedNeg = options?.defaultUnattemptedNegativeMarks ?? neg;
   const unattemptedNegativeMarks = requireFifthOptionForSkip
-    ? (hasExplicitUnattemptedPenalty ? Math.abs(Number(rawUnattemptedPenalty)) : Math.abs(Number(defaultUnattemptedNeg)))
+    ? (hasExplicitUnattemptedPenalty ? parsedUnattemptedPenalty : parseQuizMarkValue(defaultUnattemptedNeg, neg))
     : 0;
 
   const totalQ = rawQuestions.length > 0

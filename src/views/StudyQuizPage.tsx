@@ -32,7 +32,10 @@ import {
   normalizeOptionsMapWithFifth,
   ensureFifthOptionOnQuestion,
   evaluateQuestionAttempt,
+  calculateQuizScoreBreakdown,
+  parseQuizMarkValue,
   formatQuizMark,
+  formatQuizMarkRule,
   isOptionSafeSkip
 } from '../utils/quizPattern';
 import {
@@ -273,8 +276,8 @@ function normalizeToQuizSet(item: any): QuizSet {
       ? Number(item.marksPerQuestion)
       : 4;
   const neg =
-    item.negativeMarks !== undefined && item.negativeMarks !== null && item.negativeMarks !== '' && !Number.isNaN(Number(item.negativeMarks))
-      ? Math.abs(Number(item.negativeMarks))
+    item.negativeMarks !== undefined && item.negativeMarks !== null && item.negativeMarks !== ''
+      ? parseQuizMarkValue(item.negativeMarks, 1)
       : 1;
   const pattern = resolveQuizPattern({ ...item, negativeMarks: neg }, parsedQuestions);
   if (pattern.requireFifthOptionForSkip) {
@@ -955,11 +958,16 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
 
     const totalQuestions = selectedSet.questions.length;
     const attempted = correct + incorrect;
-    const blankPenaltyTotal = selectedPattern.requireFifthOptionForSkip
-      ? Number((blankPenalty * selectedPattern.unattemptedNegativeMarks).toFixed(2))
-      : 0;
-    const rawScore = Number(((correct * selectedSet.marksPerQuestion) - (incorrect * selectedSet.negativeMarks) - blankPenaltyTotal).toFixed(2));
-    const score = Math.max(0, rawScore);
+    const breakdown = calculateQuizScoreBreakdown({
+      correctCount: correct,
+      incorrectCount: incorrect,
+      blankPenaltyCount: blankPenalty,
+      marksPerQuestion: selectedSet.marksPerQuestion,
+      negativeMarks: selectedSet.negativeMarks,
+      unattemptedNegativeMarks: selectedPattern.unattemptedNegativeMarks,
+      requireFifthOptionForSkip: selectedPattern.requireFifthOptionForSkip
+    });
+    const { positiveTotal, incorrectPenaltyTotal, blankPenaltyTotal, rawScore, score } = breakdown;
     const percentage = selectedSet.totalMarks > 0 ? ((score / selectedSet.totalMarks) * 100).toFixed(1) : '0.0';
     const accuracy = attempted > 0 ? ((correct / attempted) * 100).toFixed(1) : '0';
     const timeSpentSecs = (selectedSet.durationMinutes * 60) - testTimeRemaining;
@@ -972,6 +980,8 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
       skipped,
       safeSkipped,
       blankPenalty,
+      positiveTotal,
+      incorrectPenaltyTotal,
       blankPenaltyTotal,
       score,
       rawScore,
@@ -1202,7 +1212,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
     const statusBadgeText = isCorrect
       ? `सही उत्तर (+${selectedSet.marksPerQuestion})`
       : isIncorrect
-        ? `गलत उत्तर (-${selectedSet.negativeMarks})`
+        ? `गलत उत्तर (-${formatQuizMarkRule(selectedSet.negativeMarks)})`
         : isBlankPenalty
           ? `बिना ${skipOptionKey} छोड़ा (-${blankNegLabel})`
           : isSafeSkip
@@ -2100,7 +2110,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                             {testIsCorrect
                               ? `✅ Correct (+${selectedSet.marksPerQuestion})`
                               : testEval.status === 'incorrect'
-                                ? `❌ Wrong (-${selectedSet.negativeMarks})`
+                                ? `❌ Wrong (-${formatQuizMarkRule(selectedSet.negativeMarks)})`
                                 : testIsBlankPenalty
                                   ? `⚠️ No ${skipOptionKey} (-${blankNegLabel})`
                                   : testIsSafeSkip
@@ -2522,7 +2532,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                       )}
                     </div>
                     <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#16a34a' }}>
-                      Mark: +{selectedSet.marksPerQuestion} | Neg: -{selectedSet.negativeMarks}
+                      Mark: +{formatQuizMark(selectedSet.marksPerQuestion)} | Neg: -{formatQuizMarkRule(selectedSet.negativeMarks)}
                       {selectedPattern.requireFifthOptionForSkip && (
                         <span style={{ color: '#ea580c' }}> | No {skipOptionKey}: -{blankNegLabel}</span>
                       )}
@@ -3329,7 +3339,7 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 मॉक टेस्ट परिणाम (Test Performance Scorecard)
               </h2>
               <p style={{ fontSize: '0.95rem', opacity: 0.9, margin: '0 0 24px 0' }}>
-                {selectedSet.title} • Marking: +{selectedSet.marksPerQuestion} / -{selectedSet.negativeMarks}
+                {selectedSet.title} • Marking: +{formatQuizMark(selectedSet.marksPerQuestion)} / -{formatQuizMarkRule(selectedSet.negativeMarks)}
                 {selectedPattern.requireFifthOptionForSkip
                   ? ` • बिना ${skipOptionKey}: -${blankNegLabel}`
                   : selectedPattern.hasFifthOption
@@ -3358,6 +3368,13 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                 <div style={{ fontSize: '0.88rem', fontWeight: 600, marginTop: '4px', color: '#86efac' }}>
                   Percentage: {testResults.percentage}% | Accuracy: {testResults.accuracy}%
                 </div>
+                {(testResults.incorrectPenaltyTotal > 0 || testResults.blankPenaltyTotal > 0) && (
+                  <div style={{ fontSize: '0.78rem', fontWeight: 700, marginTop: '6px', color: '#e2e8f0', opacity: 0.92 }}>
+                    {formatQuizMark(testResults.positiveTotal)} − {formatQuizMark(testResults.incorrectPenaltyTotal)}
+                    {testResults.blankPenaltyTotal > 0 ? ` − ${formatQuizMark(testResults.blankPenaltyTotal)}` : ''}
+                    {` = ${formatQuizMark(testResults.rawScore)}`}
+                  </div>
+                )}
               </div>
 
               {/* 4 Interactive Quick Stat Cards */}
@@ -3415,9 +3432,9 @@ export default function StudyQuizPage({ initialSlug = 'bssc-cgl-set-1', initialM
                     transition: 'all 0.15s ease'
                   }}
                 >
-                  <div style={{ fontSize: '0.75rem' }}>Incorrect (-{selectedSet.negativeMarks})</div>
+                  <div style={{ fontSize: '0.75rem' }}>Incorrect (-{formatQuizMarkRule(selectedSet.negativeMarks)})</div>
                   <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>{testResults.incorrect}</div>
-                  <div style={{ fontSize: '0.68rem', marginTop: '3px', opacity: 0.9 }}>सभी गलत देखें ↓</div>
+                  <div style={{ fontSize: '0.68rem', marginTop: '3px', opacity: 0.9 }}>-{formatQuizMark(testResults.incorrectPenaltyTotal)} अंक ↓</div>
                 </button>
                 {selectedPattern.requireFifthOptionForSkip ? (
                   <>

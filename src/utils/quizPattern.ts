@@ -38,16 +38,227 @@ export interface AttemptEvaluation {
   isSafeSkipOption: boolean;
 }
 
+export interface ExactMarkFraction {
+  num: number;
+  den: number;
+  value: number;
+  isFraction: boolean;
+  label: string;
+}
+
+export interface QuizScoreBreakdownInput {
+  correctCount: number;
+  incorrectCount: number;
+  blankPenaltyCount?: number;
+  marksPerQuestion: number;
+  negativeMarks: number | string;
+  unattemptedNegativeMarks?: number | string;
+  requireFifthOptionForSkip?: boolean;
+}
+
+export interface QuizScoreBreakdown {
+  positiveTotal: number;
+  incorrectPenaltyExact: number;
+  incorrectPenaltyTotal: number;
+  blankPenaltyExact: number;
+  blankPenaltyTotal: number;
+  totalPenaltyExact: number;
+  totalPenalty: number;
+  rawScoreExact: number;
+  rawScore: number;
+  score: number;
+}
+
+function gcd(a: number, b: number): number {
+  let x = Math.abs(Math.round(a));
+  let y = Math.abs(Math.round(b));
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+
+function normalizeZero(n: number): number {
+  return Object.is(n, -0) || Math.abs(n) < 1e-12 ? 0 : n;
+}
+
 export function formatQuizMark(n: number): string {
-  const num = Number(n);
+  const num = normalizeZero(Number(n));
   if (!Number.isFinite(num)) return '0';
-  return Number.isInteger(num) ? String(num) : String(Number(num.toFixed(2)));
+  return Number.isInteger(num) ? String(num) : String(normalizeZero(Number(num.toFixed(2))));
 }
 
 export function formatQuizMarkFixed(n: number): string {
-  const num = Number(n);
+  const num = normalizeZero(Number(n));
   if (!Number.isFinite(num)) return '0.00';
-  return Number.isInteger(num) ? `${num}.00` : String(Number(num.toFixed(2)));
+  return Number.isInteger(num) ? `${num}.00` : normalizeZero(Number(num.toFixed(2))).toFixed(2);
+}
+
+/**
+ * Resolves a mark value (number or string like "1/3", 0.33, 0.333, 0.3333, 0.66, 0.67, etc.)
+ * into its exact rational fraction for repeating exam negative-marking ratios (thirds/sixths),
+ * so 3 × (1/3) = 1.00 (not 0.99) and 19 × (1/3) = 6.3333... (not 6.327).
+ */
+export function resolveExactMarkFraction(raw: unknown, fallback: number = 0): ExactMarkFraction {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().replace(/[−–—]/g, '-');
+    const fracMatch = trimmed.match(/^-?\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
+    if (fracMatch) {
+      const nRaw = Number(fracMatch[1]);
+      const dRaw = Number(fracMatch[2]);
+      if (Number.isFinite(nRaw) && Number.isFinite(dRaw) && dRaw > 0) {
+        if (Number.isInteger(nRaw) && Number.isInteger(dRaw)) {
+          const g = gcd(nRaw, dRaw);
+          const num = nRaw / g;
+          const den = dRaw / g;
+          const value = num / den;
+          return {
+            num,
+            den,
+            value,
+            isFraction: den > 1,
+            label: den === 3 || den === 6 ? `${num}/${den}` : formatQuizMark(value)
+          };
+        }
+        const value = nRaw / dRaw;
+        return {
+          num: nRaw,
+          den: dRaw,
+          value,
+          isFraction: true,
+          label: formatQuizMark(value)
+        };
+      }
+    }
+  }
+
+  const parsedNum = raw !== undefined && raw !== null && raw !== '' ? Number(raw) : Number.NaN;
+  const abs = Number.isFinite(parsedNum) ? Math.abs(parsedNum) : Math.abs(Number(fallback) || 0);
+  if (!Number.isFinite(abs) || abs === 0) {
+    return { num: 0, den: 1, value: 0, isFraction: false, label: '0' };
+  }
+
+  const intPart = Math.floor(abs + 1e-12);
+  const frac = Math.max(0, abs - intPart);
+
+  // Snap common rounded/truncated thirds (0.33, 0.333, 0.3333 -> 1/3; 0.66, 0.666, 0.667, 0.67 -> 2/3)
+  if (Math.abs(frac - 1 / 3) <= 0.004) {
+    const num = intPart * 3 + 1;
+    return { num, den: 3, value: num / 3, isFraction: true, label: `${num}/3` };
+  }
+  if (Math.abs(frac - 2 / 3) <= 0.007) {
+    const num = intPart * 3 + 2;
+    return { num, den: 3, value: num / 3, isFraction: true, label: `${num}/3` };
+  }
+
+  // Snap common rounded/truncated sixths (0.166, 0.1667, 0.167, 0.17 -> 1/6; 0.83, 0.833, 0.8333 -> 5/6)
+  if (Math.abs(frac - 1 / 6) <= 0.004) {
+    const num = intPart * 6 + 1;
+    return { num, den: 6, value: num / 6, isFraction: true, label: `${num}/6` };
+  }
+  if (Math.abs(frac - 5 / 6) <= 0.004) {
+    const num = intPart * 6 + 5;
+    return { num, den: 6, value: num / 6, isFraction: true, label: `${num}/6` };
+  }
+
+  // Exact terminating decimal representation (e.g. 0.25 -> 1/4, 0.5 -> 1/2, 0.2 -> 1/5)
+  const scaled = Math.round(abs * 10000);
+  if (Math.abs(scaled / 10000 - abs) < 1e-9) {
+    const g = gcd(scaled, 10000);
+    const num = scaled / g;
+    const den = 10000 / g;
+    return {
+      num,
+      den,
+      value: num / den,
+      isFraction: den > 1,
+      label: formatQuizMark(num / den)
+    };
+  }
+
+  return {
+    num: abs,
+    den: 1,
+    value: abs,
+    isFraction: false,
+    label: formatQuizMark(abs)
+  };
+}
+
+export function parseQuizMarkValue(raw: unknown, fallback: number = 0): number {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().replace(/[−–—]/g, '-');
+    if (!trimmed) return fallback;
+    if (/^-?\s*\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?$/.test(trimmed)) {
+      return resolveExactMarkFraction(trimmed, fallback).value;
+    }
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.abs(n);
+}
+
+export function formatQuizMarkRule(raw: unknown): string {
+  const frac = resolveExactMarkFraction(raw, 0);
+  if (frac.den === 3 || frac.den === 6) {
+    return `${frac.num}/${frac.den}`;
+  }
+  return formatQuizMark(frac.value);
+}
+
+export function areQuizMarksEqual(a: unknown, b: unknown): boolean {
+  if (a === '' || a === null || a === undefined || b === '' || b === null || b === undefined) {
+    return false;
+  }
+  const fa = resolveExactMarkFraction(a, Number.NaN);
+  const fb = resolveExactMarkFraction(b, Number.NaN);
+  if (!Number.isFinite(fa.value) || !Number.isFinite(fb.value)) return false;
+  return Math.abs(fa.value - fb.value) < 1e-4;
+}
+
+export function calculatePenaltyExact(count: number, rawPerQuestion: unknown): number {
+  const c = Number(count);
+  if (!Number.isFinite(c) || c <= 0) return 0;
+  const frac = resolveExactMarkFraction(rawPerQuestion, 0);
+  if (frac.value <= 0) return 0;
+  return normalizeZero((c * frac.num) / frac.den);
+}
+
+export function calculateQuizScoreBreakdown(input: QuizScoreBreakdownInput): QuizScoreBreakdown {
+  const marks = Number.isFinite(Number(input.marksPerQuestion)) ? Number(input.marksPerQuestion) : 0;
+  const correct = Math.max(0, Number(input.correctCount) || 0);
+  const incorrect = Math.max(0, Number(input.incorrectCount) || 0);
+  const blank = input.requireFifthOptionForSkip ? Math.max(0, Number(input.blankPenaltyCount) || 0) : 0;
+
+  const positiveTotal = normalizeZero(correct * marks);
+  const incorrectPenaltyExact = calculatePenaltyExact(incorrect, input.negativeMarks);
+  const blankPenaltyExact = input.requireFifthOptionForSkip
+    ? calculatePenaltyExact(blank, input.unattemptedNegativeMarks ?? input.negativeMarks)
+    : 0;
+  const totalPenaltyExact = normalizeZero(incorrectPenaltyExact + blankPenaltyExact);
+  const rawScoreExact = normalizeZero(positiveTotal - totalPenaltyExact);
+
+  const incorrectPenaltyTotal = normalizeZero(Number(incorrectPenaltyExact.toFixed(2)));
+  const blankPenaltyTotal = normalizeZero(Number(blankPenaltyExact.toFixed(2)));
+  const totalPenalty = normalizeZero(Number(totalPenaltyExact.toFixed(2)));
+  const rawScore = normalizeZero(Number(rawScoreExact.toFixed(2)));
+  const score = Math.max(0, rawScore);
+
+  return {
+    positiveTotal,
+    incorrectPenaltyExact,
+    incorrectPenaltyTotal,
+    blankPenaltyExact,
+    blankPenaltyTotal,
+    totalPenaltyExact,
+    totalPenalty,
+    rawScoreExact,
+    rawScore,
+    score
+  };
 }
 
 export function normalizeOptionKey(raw: unknown, fallback: string = 'A'): string {
@@ -185,8 +396,8 @@ export function resolveQuizPattern(
   const optionCount: 4 | 5 = hasFifthOption ? 5 : 4;
 
   const fallbackNeg =
-    s.negativeMarks !== undefined && s.negativeMarks !== null && s.negativeMarks !== '' && !Number.isNaN(Number(s.negativeMarks))
-      ? Math.abs(Number(s.negativeMarks))
+    s.negativeMarks !== undefined && s.negativeMarks !== null && s.negativeMarks !== ''
+      ? parseQuizMarkValue(s.negativeMarks, 0.25)
       : 0.25;
 
   const rawUnattemptedNeg =
@@ -195,8 +406,8 @@ export function resolveQuizPattern(
     s.blankPenalty;
 
   const unattemptedNegativeMarks = requireRule
-    ? (rawUnattemptedNeg !== undefined && rawUnattemptedNeg !== null && rawUnattemptedNeg !== '' && !Number.isNaN(Number(rawUnattemptedNeg))
-        ? Math.abs(Number(rawUnattemptedNeg))
+    ? (rawUnattemptedNeg !== undefined && rawUnattemptedNeg !== null && rawUnattemptedNeg !== ''
+        ? parseQuizMarkValue(rawUnattemptedNeg, fallbackNeg)
         : fallbackNeg)
     : 0;
 
@@ -262,7 +473,7 @@ export function evaluateQuestionAttempt(
     if (pattern.requireFifthOptionForSkip && pattern.unattemptedNegativeMarks > 0) {
       return {
         status: 'blank_penalty',
-        delta: -pattern.unattemptedNegativeMarks,
+        delta: -resolveExactMarkFraction(pattern.unattemptedNegativeMarks, 0).value,
         isSafeSkipOption: false
       };
     }
@@ -277,7 +488,7 @@ export function evaluateQuestionAttempt(
     return { status: 'correct', delta: marksPerQuestion, isSafeSkipOption: false };
   }
 
-  return { status: 'incorrect', delta: -negativeMarks, isSafeSkipOption: false };
+  return { status: 'incorrect', delta: -resolveExactMarkFraction(negativeMarks, 0).value, isSafeSkipOption: false };
 }
 
 export function isOptionSafeSkip(optKey: string, pattern: ResolvedQuizPattern): boolean {

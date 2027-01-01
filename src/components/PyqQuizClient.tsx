@@ -25,6 +25,9 @@ import {
   normalizeOptionsMapWithFifth,
   ensureFifthOptionOnQuestion,
   evaluateQuestionAttempt,
+  calculateQuizScoreBreakdown,
+  parseQuizMarkValue,
+  formatQuizMarkRule,
   isOptionSafeSkip
 } from '../utils/quizPattern';
 import {
@@ -201,10 +204,8 @@ export default function PyqQuizClient({
       ? Number(activePost.marksPerQuestion)
       : 1;
   const negativeMarks =
-    activePost.negativeMarks !== undefined &&
-    activePost.negativeMarks !== null &&
-    !Number.isNaN(Number(activePost.negativeMarks))
-      ? Math.abs(Number(activePost.negativeMarks))
+    activePost.negativeMarks !== undefined && activePost.negativeMarks !== null && activePost.negativeMarks !== ''
+      ? parseQuizMarkValue(activePost.negativeMarks, 0.25)
       : 0.25;
 
   const quizPattern = React.useMemo(
@@ -441,9 +442,16 @@ export default function PyqQuizClient({
   });
   const totalSelectedCount = Object.keys(selectedAnswers).length;
   const answeredCount = correctCount + incorrectCount;
-  const blankPenaltyTotal = quizPattern.requireFifthOptionForSkip ? blankPenaltyCount * quizPattern.unattemptedNegativeMarks : 0;
-  const rawScore = correctCount * marksPerQuestion - incorrectCount * negativeMarks - blankPenaltyTotal;
-  const score = Math.max(0, Number(rawScore.toFixed(2)));
+  const scoreBreakdown = calculateQuizScoreBreakdown({
+    correctCount,
+    incorrectCount,
+    blankPenaltyCount,
+    marksPerQuestion,
+    negativeMarks,
+    unattemptedNegativeMarks: quizPattern.unattemptedNegativeMarks,
+    requireFifthOptionForSkip: quizPattern.requireFifthOptionForSkip
+  });
+  const { positiveTotal, incorrectPenaltyTotal, blankPenaltyTotal, rawScore, score } = scoreBreakdown;
   const markedCount = Object.values(markedForReview).filter(Boolean).length;
   const unvisitedCount = Math.max(0, totalQuestions - Object.keys(effectiveVisitedQuestions).length);
   const percentage = answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : 0;
@@ -1327,7 +1335,11 @@ export default function PyqQuizClient({
                 >
                   <div style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 700 }}>TOTAL SCORE</div>
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#fef08a', marginTop: '4px' }}>{score} / {maxScore}</div>
-                  <div style={{ fontSize: '0.68rem', color: '#d1fae5', marginTop: '3px' }}>सही + गलत देखें ↓</div>
+                  <div style={{ fontSize: '0.68rem', color: '#d1fae5', marginTop: '3px' }}>
+                    {incorrectPenaltyTotal > 0 || blankPenaltyTotal > 0
+                      ? `${formatMark(positiveTotal)} − ${formatMark(incorrectPenaltyTotal)}${blankPenaltyTotal > 0 ? ` − ${formatMark(blankPenaltyTotal)}` : ''} = ${formatMark(rawScore)}`
+                      : 'सही + गलत देखें ↓'}
+                  </div>
                 </button>
                 <button
                   type="button"
@@ -1352,9 +1364,9 @@ export default function PyqQuizClient({
                   onClick={() => openResultReview('incorrect')}
                   style={{ background: 'rgba(239, 68, 68, 0.25)', backdropFilter: 'blur(8px)', borderRadius: '12px', padding: '16px 12px', border: '1.5px solid rgba(252, 165, 165, 0.5)', color: '#ffffff', cursor: 'pointer', textAlign: 'center' }}
                 >
-                  <div style={{ fontSize: '0.8rem', color: '#fee2e2', fontWeight: 700 }}>INCORRECT</div>
+                  <div style={{ fontSize: '0.8rem', color: '#fee2e2', fontWeight: 700 }}>INCORRECT (-{formatQuizMarkRule(negativeMarks)})</div>
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#f87171', marginTop: '4px' }}>{incorrectCount}</div>
-                  <div style={{ fontSize: '0.68rem', color: '#fca5a5', marginTop: '3px' }}>सभी गलत देखें ↓</div>
+                  <div style={{ fontSize: '0.68rem', color: '#fca5a5', marginTop: '3px' }}>Penalty: -{formatMark(incorrectPenaltyTotal)} ↓</div>
                 </button>
                 {quizPattern.requireFifthOptionForSkip ? (
                   <>
