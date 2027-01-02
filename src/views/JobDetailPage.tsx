@@ -49,7 +49,7 @@ export default function JobDetailPage({ job, onBack, allJobs = [], onSelectJob }
 
   const officialWebUrl = getLinkUrl('official website', 'website', 'portal', 'home') || 'https://www.careerdiary.in';
   const primaryApplyUrl = getLinkUrl('apply', 'registration', 'counselling', 'counseling', 'form', 'login') || job.applyUrl || officialWebUrl;
-  const pdfRouteUrl = (job.notificationPdfData || job.pdfData || job.officialPdfData) ? `/api/post-pdf/${job.slug || job.id}` : null;
+  const pdfRouteUrl = (job.hasPdfData || job.notificationPdfData || job.pdfData || job.officialPdfData) ? `/api/post-pdf/${job.slug || job.id}` : null;
   const notificationUrl = getLinkUrl('notification', 'brochure', 'rulebook', 'pdf', 'notice') || job.notificationUrl || pdfRouteUrl || officialWebUrl;
   const admitCardUrl = getLinkUrl('admit card', 'admit', 'hall ticket') || officialWebUrl;
 
@@ -486,14 +486,14 @@ export default function JobDetailPage({ job, onBack, allJobs = [], onSelectJob }
         (window.adsbygoogle = window.adsbygoogle || []).push({});
       } catch (_) {}
 
-      // Start 12s collapse timer ONLY after this unit has actually entered viewport and been requested
+      // Start 25s collapse timer ONLY after this unit has actually entered viewport and been requested
       timers.push(
         window.setTimeout(() => {
           if (disposed) return;
           if (!syncAdState(adEl)) {
             collapseWrapper(adEl);
           }
-        }, 12000)
+        }, 25000)
       );
     };
 

@@ -143,7 +143,7 @@ export default function AdSenseBanner({
     setAdStatus('loading');
     loggedStatusRef.current = null;
 
-    // Generous 12s safety timeout: only if Google completely fails to bid or fill, mark unfilled
+    // Generous 25s safety timeout: avoid prematurely killing slow AdSense auctions / mobile networks
     safetyTimer = setTimeout(() => {
       if (!isMounted || !el) return;
       const iframe = el.querySelector('iframe') as HTMLIFrameElement | null;
@@ -153,14 +153,14 @@ export default function AdSenseBanner({
         if (loggedStatusRef.current !== 'unfilled') {
           loggedStatusRef.current = 'unfilled';
           console.warn(
-            `%c[AdSense]%c Slot ${slot} timeout reached (12s, no fill). Collapsing slot.`,
+            `%c[AdSense]%c Slot ${slot} timeout reached (25s, no fill). Collapsing slot.`,
             'color: #ea580c; font-weight: bold;',
             'color: inherit;'
           );
         }
         setAdStatus('unfilled');
       }
-    }, 12000);
+    }, 25000);
 
     let retryCount = 0;
     const tryPush = () => {
@@ -173,9 +173,9 @@ export default function AdSenseBanner({
 
       const currentWidth = el.offsetWidth || (el.parentElement && el.parentElement.offsetWidth) || 0;
       if (currentWidth === 0) {
-        if (retryCount < 4) {
+        if (retryCount < 10) {
           retryCount++;
-          timer = setTimeout(tryPush, 150);
+          timer = setTimeout(tryPush, 200);
         } else {
           // Container is hidden (e.g., mobile < 1360px sidebar or mobile 3-column ad); skip push to avoid availableWidth=0 error
           if (loggedStatusRef.current !== 'unfilled') {

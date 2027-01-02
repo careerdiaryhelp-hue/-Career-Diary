@@ -1,5 +1,5 @@
 import { isResult, isAdmitCard, isAnswerKey, isAdmission, isSyllabus, isDocument, isImportant } from '../../../data/categoryHelpers';
-import { getJobBySlug, getAllJobsServer, getTopRecentJobsSummary, getSocialImageUrl } from '../../../utils/jobsService';
+import { getJobBySlug, getAllJobsServer, getTopRecentJobsSummary, getSocialImageUrl, toClientJobProp } from '../../../utils/jobsService';
 import JobDetailWrapper from '../../../components/JobDetailWrapper';
 import { notFound, redirect } from 'next/navigation';
 import { resolveDestinationUrl } from '../../../utils/redirectService';
@@ -77,5 +77,5 @@ export default async function ResultPage({ params }) {
     notFound();
   }
 
-  return <JobDetailWrapper job={job} allJobs={allJobs} slug={slug} />;
+  return <JobDetailWrapper job={toClientJobProp(job, slug)} allJobs={allJobs} slug={slug} />;
 }

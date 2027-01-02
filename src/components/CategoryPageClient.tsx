@@ -102,6 +102,7 @@ export default function CategoryPageClient({ categoryKey, title, subtitle, initi
           slot="1202522135"
           format="vertical"
           responsive="false"
+          eager={true}
           style={{ maxWidth: '160px', margin: 0 }}
           insStyle={{ width: '160px', height: '600px', minHeight: '600px' }}
         />
@@ -111,6 +112,7 @@ export default function CategoryPageClient({ categoryKey, title, subtitle, initi
           slot="7208581106"
           format="vertical"
           responsive="false"
+          eager={true}
           style={{ maxWidth: '160px', margin: 0 }}
           insStyle={{ width: '160px', height: '600px', minHeight: '600px' }}
         />
@@ -138,7 +140,7 @@ export default function CategoryPageClient({ categoryKey, title, subtitle, initi
         </div>
 
         <div style={{ margin: '12px 0' }}>
-          <Dis2Ad label="ADVERTISEMENT" />
+          <Dis2Ad label="ADVERTISEMENT" eager={true} />
         </div>
 
         <JobColumnsGrid

@@ -11,7 +11,7 @@ import Footer from './Footer';
 import PostJobModal from './PostJobModal';
 import AgeCalcModal from './AgeCalcModal';
 import AdminLoginModal from './AdminLoginModal';
-import { DisplayAd, Dis2Ad, SidebarAd } from './AdSenseBanner';
+import { DisplayAd, Ds3Ad, SidebarAd } from './AdSenseBanner';
 import { mergeAndSortJobs } from '../utils/jobsService';
 import { getInitialJobs } from '../data/initialJobs';
 import {
@@ -244,6 +244,7 @@ export default function HomeClient({ initialJobs = [], initialNews = [], initial
           slot="1202522135"
           format="vertical"
           responsive="false"
+          eager={true}
           style={{ maxWidth: '160px', margin: 0 }}
           insStyle={{ width: '160px', height: '600px', minHeight: '600px' }}
         />
@@ -253,6 +254,7 @@ export default function HomeClient({ initialJobs = [], initialNews = [], initial
           slot="7208581106"
           format="vertical"
           responsive="false"
+          eager={true}
           style={{ maxWidth: '160px', margin: 0 }}
           insStyle={{ width: '160px', height: '600px', minHeight: '600px' }}
         />
@@ -357,7 +359,7 @@ export default function HomeClient({ initialJobs = [], initialNews = [], initial
 
         {/* AdSense Block Ad #1: Display Ad */}
         <div className="container" style={{ marginTop: '12px' }}>
-          <DisplayAd label="ADVERTISEMENT" />
+          <DisplayAd label="ADVERTISEMENT" eager={true} />
         </div>
 
         {/* Multi-column Grid */}
@@ -375,9 +377,9 @@ export default function HomeClient({ initialJobs = [], initialNews = [], initial
           }}
         />
 
-        {/* Single Clean AdSense Bottom Display Ad (Dis2) */}
+        {/* Single Clean AdSense Bottom Display Ad (Ds3 - distinct slot from top banner) */}
         <div className="container" style={{ margin: '24px auto' }}>
-          <Dis2Ad label="ADVERTISEMENT" />
+          <Ds3Ad label="ADVERTISEMENT" />
         </div>
       </main>
 

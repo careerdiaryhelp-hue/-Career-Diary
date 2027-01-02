@@ -736,14 +736,23 @@ async function writeEdgeCacheJson(cacheKey, payload, ttlSeconds) {
   const edgeCache = getEdgeCache();
   if (!edgeCache || ttlSeconds <= 0) return;
   try {
-    const res = new Response(JSON.stringify(payload), {
+    const serialized = JSON.stringify(payload);
+    // Avoid spending CPU/RAM caching oversized responses (> 1.5 MB)
+    if (!serialized || serialized.length > 1500000) return;
+    const res = new Response(serialized, {
       status: 200,
       headers: {
         'Content-Type': 'application/json',
         'Cache-Control': `public, max-age=${ttlSeconds}`,
       },
     });
-    await edgeCache.put(`${EDGE_CACHE_ORIGIN}${cacheKey}`, res);
+    const putPromise = edgeCache.put(`${EDGE_CACHE_ORIGIN}${cacheKey}`, res).catch(() => {});
+    const cfCtx = globalThis[Symbol.for('__cloudflare-context__')];
+    if (cfCtx?.ctx && typeof cfCtx.ctx.waitUntil === 'function') {
+      cfCtx.ctx.waitUntil(putPromise);
+    } else {
+      await putPromise;
+    }
   } catch (_) {}
 }
 
@@ -1134,7 +1143,7 @@ export async function fetchFirestoreJobsOnce(forceFresh = false) {
 
       // 1. Primary path: single GET read of jobs/settings_jobsSummary (1 read instead of 150!)
       const summaryController = new AbortController();
-      const summaryTimeout = setTimeout(() => summaryController.abort(), 15000);
+      const summaryTimeout = setTimeout(() => summaryController.abort(), 8000);
       const summaryRes = await fetch(
         `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/settings_jobsSummary`,
         {
@@ -1154,10 +1163,17 @@ export async function fetchFirestoreJobsOnce(forceFresh = false) {
         const raw = await summaryRes.json();
         const doc = parseFirestoreDoc(raw);
         if (Array.isArray(doc?.items)) {
-          if (Array.isArray(doc.deletedIds) && doc.deletedIds.length > 0) {
-            markKeyDeleted('settings_jobsSummary', doc.deletedIds);
+          const isBrowser = typeof window !== 'undefined';
+          const remoteDeletedSet = new Set(Array.isArray(doc.deletedIds) ? doc.deletedIds.map(cleanJobId).filter(Boolean) : []);
+          if (isBrowser && remoteDeletedSet.size > 0) {
+            markKeyDeleted('settings_jobsSummary', Array.from(remoteDeletedSet));
           }
-          const validItems = doc.items.filter((j) => isValidJobListDoc(j) && !isKeyRecentlyDeleted('settings_jobsSummary', cleanJobId(j?.id || j?.slug || '')));
+          const validItems = doc.items.filter((j) => {
+            if (!isValidJobListDoc(j)) return false;
+            const safe = cleanJobId(j?.id || j?.slug || '');
+            if (remoteDeletedSet.has(safe)) return false;
+            return !isBrowser || !isKeyRecentlyDeleted('settings_jobsSummary', safe);
+          });
           const idMap = doc.idMap && typeof doc.idMap === 'object' ? doc.idMap : null;
           memoryCache = {
             data: validItems,
@@ -1244,14 +1260,33 @@ export async function fetchFirestoreJobsOnce(forceFresh = false) {
   return withInFlightDedup('jobs_summary_v1', runFetch);
 }
 
+const MAX_DOC_MEM_CACHE = 20;
 const DOC_MEM_CACHE = new Map();
+
+function setDocMemCache(key, entry) {
+  // Skip pinning oversized (>250 KB) raw documents in Worker isolate RAM; edge cache handles them
+  if (entry?.data) {
+    const est =
+      (entry.data.content?.length || 0) +
+      (entry.data.htmlContent?.length || 0) +
+      (entry.data.faqImage?.length || 0) +
+      (entry.data.notificationPdfData?.length || 0);
+    if (est > 250000) return;
+  }
+  if (DOC_MEM_CACHE.has(key)) DOC_MEM_CACHE.delete(key);
+  DOC_MEM_CACHE.set(key, entry);
+  while (DOC_MEM_CACHE.size > MAX_DOC_MEM_CACHE) {
+    const oldestKey = DOC_MEM_CACHE.keys().next().value;
+    DOC_MEM_CACHE.delete(oldestKey);
+  }
+}
 
 // Fetch a single document by ID from Firestore (includes full HTML content, ~30KB)
 export function isFirestoreQuotaExceeded() {
   return Date.now() < memoryCache.quotaExceededUntil;
 }
 
-// Caches both hits (30m) and misses (negative caching 30m) in memory & Cloudflare Edge Cache
+// Caches both hits (30m) and misses (negative caching 30m) in bounded LRU memory & Cloudflare Edge Cache
 export async function fetchFirestoreJobById(docId, collection = 'jobs', forceFresh = false) {
   if (!docId) return null;
   const clean = cleanJobId(docId);
@@ -1270,7 +1305,7 @@ export async function fetchFirestoreJobById(docId, collection = 'jobs', forceFre
       const snap = await getDoc(fsDoc(clientDb, collection, clean));
       if (snap.exists()) {
         const sdkData = snap.data();
-        DOC_MEM_CACHE.set(cacheKey, { time: Date.now(), data: sdkData });
+        setDocMemCache(cacheKey, { time: Date.now(), data: sdkData });
         return sdkData;
       }
     } catch (_) {}
@@ -1283,6 +1318,7 @@ export async function fetchFirestoreJobById(docId, collection = 'jobs', forceFre
   }
 
   if (!forceFresh && cached && (now - cached.time < 1800000)) {
+    setDocMemCache(cacheKey, cached); // refresh LRU order
     return cached.data;
   }
 
@@ -1292,13 +1328,13 @@ export async function fetchFirestoreJobById(docId, collection = 'jobs', forceFre
         const edgeHit = await readEdgeCacheJson(edgeKey);
         if (edgeHit && typeof edgeHit.found === 'boolean') {
           const val = edgeHit.found ? edgeHit.doc : null;
-          DOC_MEM_CACHE.set(cacheKey, { time: Date.now(), data: val });
+          setDocMemCache(cacheKey, { time: Date.now(), data: val });
           return val;
         }
       }
 
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(
         `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/${collection}/${clean}?key=${firebaseConfig.apiKey}`,
         {
@@ -1315,8 +1351,8 @@ export async function fetchFirestoreJobById(docId, collection = 'jobs', forceFre
       }
       if (!res.ok) {
         if (cached?.data) return cached.data;
-        // Negative-cache 404 lookups for 30m in both isolate memory and Cloudflare PoP edge cache
-        DOC_MEM_CACHE.set(cacheKey, { time: Date.now(), data: null });
+        // Negative-cache 404 lookups for 30m in both bounded isolate memory and Cloudflare PoP edge cache
+        setDocMemCache(cacheKey, { time: Date.now(), data: null });
         if (res.status === 404) {
           await writeEdgeCacheJson(edgeKey, { found: false, doc: null }, 1800);
         }
@@ -1324,12 +1360,12 @@ export async function fetchFirestoreJobById(docId, collection = 'jobs', forceFre
       }
       const data = await res.json();
       const parsed = parseFirestoreDoc(data);
-      DOC_MEM_CACHE.set(cacheKey, { time: Date.now(), data: parsed });
+      setDocMemCache(cacheKey, { time: Date.now(), data: parsed });
       await writeEdgeCacheJson(edgeKey, { found: true, doc: parsed }, 1800);
       return parsed;
     } catch (e) {
       if (cached?.data) return cached.data;
-      DOC_MEM_CACHE.set(cacheKey, { time: Date.now(), data: null });
+      setDocMemCache(cacheKey, { time: Date.now(), data: null });
       return null;
     }
   };
@@ -2211,8 +2247,6 @@ export async function fetchCurrentAffairsOnce(forceFresh = false) {
     return caCache.data;
   }
 
-  const { initialCurrentAffairs } = await import('./data/initialCurrentAffairs.js');
-
   const runFetch = async () => {
     try {
       if (!forceFresh) {
@@ -2235,6 +2269,7 @@ export async function fetchCurrentAffairsOnce(forceFresh = false) {
         const data = await res.json();
         const parsed = parseFirestoreDoc(data);
         if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
+          const { initialCurrentAffairs } = await import('./data/initialCurrentAffairs.js');
           const merged = [...parsed.items];
           const seen = new Set(parsed.items.map(p => p.id || p.slug));
           (initialCurrentAffairs || []).forEach(p => {
@@ -2250,7 +2285,9 @@ export async function fetchCurrentAffairsOnce(forceFresh = false) {
       console.warn('Could not fetch settings_currentAffairs REST:', e);
     }
 
-    return caCache.data || initialCurrentAffairs || [];
+    if (caCache.data) return caCache.data;
+    const { initialCurrentAffairs } = await import('./data/initialCurrentAffairs.js');
+    return initialCurrentAffairs || [];
   };
 
   if (forceFresh) return runFetch();
@@ -2481,8 +2518,6 @@ export async function fetchPyqOnce(forceFresh = false) {
     return pyqCache.data;
   }
 
-  const { initialPyq } = await import('./data/initialPyq.js');
-
   const runFetch = async () => {
     try {
       if (!forceFresh) {
@@ -2505,6 +2540,7 @@ export async function fetchPyqOnce(forceFresh = false) {
         const data = await res.json();
         const parsed = parseFirestoreDoc(data);
         if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
+          const { initialPyq } = await import('./data/initialPyq.js');
           const merged = [...parsed.items];
           const seen = new Set(parsed.items.map(p => p.id || p.slug));
           (initialPyq || []).forEach(p => {
@@ -2520,7 +2556,9 @@ export async function fetchPyqOnce(forceFresh = false) {
       console.warn('Could not fetch settings_pyq REST:', e);
     }
 
-    return pyqCache.data || initialPyq || [];
+    if (pyqCache.data) return pyqCache.data;
+    const { initialPyq } = await import('./data/initialPyq.js');
+    return initialPyq || [];
   };
 
   if (forceFresh) return runFetch();
@@ -2754,8 +2792,6 @@ export async function fetchTestSeriesOnce(forceFresh = false) {
     return testSeriesCache.data;
   }
 
-  const { initialTestSeries } = await import('./data/initialTestSeries.js');
-
   const runFetch = async () => {
     try {
       if (!forceFresh) {
@@ -2778,6 +2814,7 @@ export async function fetchTestSeriesOnce(forceFresh = false) {
         const data = await res.json();
         const parsed = parseFirestoreDoc(data);
         if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
+          const { initialTestSeries } = await import('./data/initialTestSeries.js');
           const merged = [...parsed.items];
           const seen = new Set(parsed.items.map(p => p.id || p.slug));
           (initialTestSeries || []).forEach(p => {
@@ -2793,7 +2830,9 @@ export async function fetchTestSeriesOnce(forceFresh = false) {
       console.warn('Could not fetch settings_testSeries REST:', e);
     }
 
-    return testSeriesCache.data || initialTestSeries || [];
+    if (testSeriesCache.data) return testSeriesCache.data;
+    const { initialTestSeries } = await import('./data/initialTestSeries.js');
+    return initialTestSeries || [];
   };
 
   if (forceFresh) return runFetch();

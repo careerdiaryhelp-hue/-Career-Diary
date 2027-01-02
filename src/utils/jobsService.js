@@ -413,43 +413,175 @@ export function mergeAndSortJobs(primaryPosts = [], fallbackPosts = []) {
 
 import { precomputedSummary } from '../data/precomputed_summary.js';
 
+const MAX_STATIC_JOB_CACHE = 16;
 const STATIC_JOB_CACHE = new Map();
+let SUMMARY_INDEX = null;
 
-function hydratePrecomputedJob(job) {
+function stripFillerSlug(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/-(notice|recruitment|online-form|form|out|now|download|check)/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function getSummaryIndex() {
+  if (SUMMARY_INDEX) return SUMMARY_INDEX;
+  const list = Array.isArray(precomputedSummary) ? precomputedSummary : [];
+  const byExact = new Map();
+  const byTitle = new Map();
+  const byAlias = new Map();
+  const byNormSlug = new Map();
+
+  for (const j of list) {
+    if (!j) continue;
+    const safeId = j._safeId ? String(j._safeId).toLowerCase().trim() : '';
+    const jId = String(j.id || '').toLowerCase().trim();
+    const jSlug = String(j.slug || '').toLowerCase().trim();
+    const jTitle = String(j.title || '').toLowerCase().trim();
+
+    if (safeId && !byExact.has(safeId)) byExact.set(safeId, j);
+    if (jId && !byExact.has(jId)) byExact.set(jId, j);
+    if (jSlug && !byExact.has(jSlug)) byExact.set(jSlug, j);
+    if (jTitle && !byTitle.has(jTitle)) byTitle.set(jTitle, j);
+
+    const norm = stripFillerSlug(j.slug || j.id);
+    if (norm && !byNormSlug.has(norm)) byNormSlug.set(norm, j);
+
+    if (Array.isArray(j.aliases)) {
+      for (const a of j.aliases) {
+        const ca = cleanJobId(a);
+        const la = String(a || '').toLowerCase().trim();
+        if (ca && !byAlias.has(ca)) byAlias.set(ca, j);
+        if (la && !byAlias.has(la)) byAlias.set(la, j);
+      }
+    }
+  }
+
+  SUMMARY_INDEX = { list, byExact, byTitle, byAlias, byNormSlug };
+  return SUMMARY_INDEX;
+}
+
+// Fast O(1) lookup against in-memory precomputed summary (0 network calls)
+export function findJobSummaryBySlug(slug) {
+  if (!slug || isIgnoredBotOrAssetSlug(slug)) return null;
+  const clean = cleanJobId(slug);
+  if (!clean) return null;
+  const lowerSlug = String(slug).toLowerCase().trim();
+  const { list, byExact, byTitle, byAlias, byNormSlug } = getSummaryIndex();
+
+  const exact =
+    byExact.get(clean) ||
+    byExact.get(lowerSlug) ||
+    byTitle.get(lowerSlug) ||
+    byAlias.get(clean) ||
+    byAlias.get(lowerSlug);
+  if (exact) return exact;
+
+  const normClean = stripFillerSlug(clean);
+  if (normClean) {
+    const normMatch = byNormSlug.get(normClean);
+    if (normMatch) return normMatch;
+  }
+
+  // Fallback fuzzy match only when exact & normalized lookups miss
+  return (
+    list.find((j) => {
+      if (!j) return false;
+      const jId = String(j.id || '').toLowerCase().trim();
+      const jSlug = String(j.slug || '').toLowerCase().trim();
+      return (
+        (jId && (jId.includes(clean) || clean.includes(jId))) ||
+        (jSlug && (jSlug.includes(clean) || clean.includes(jSlug)))
+      );
+    }) || null
+  );
+}
+
+// Keep a single canonical copy of HTML, image, and metadata maps (avoids 2x-3x RAM & RSC payload bloat)
+function compactSingleJob(job) {
   if (!job || typeof job !== 'object') return job;
-  const content = job.content || job.htmlContent || '';
-  const img = job.faqImage || job.postImage || job.bannerImage || '';
-  return {
-    ...job,
-    content,
-    htmlContent: job.htmlContent || content,
-    faqImage: job.faqImage || img,
-    postImage: job.postImage || img,
-    bannerImage: job.bannerImage || img,
-    importantLinks: job.importantLinks || job.important_links || {},
-    important_links: job.important_links || job.importantLinks || {},
-    importantDates: job.importantDates || job.important_dates || {},
-    important_dates: job.important_dates || job.importantDates || {},
-    applicationFee: job.applicationFee || job.application_fee || {},
-    application_fee: job.application_fee || job.applicationFee || {},
-    ageLimit: job.ageLimit || job.age_limits || {},
-    age_limits: job.age_limits || job.ageLimit || {},
-    vacancyDetails: job.vacancyDetails || job.vacancy_details || [],
-    vacancy_details: job.vacancy_details || job.vacancyDetails || [],
-  };
+  const out = { ...job };
+  const content = out.content || out.htmlContent || '';
+  if (content) {
+    out.content = content;
+    delete out.htmlContent;
+  }
+  const img = out.faqImage || out.postImage || out.bannerImage || '';
+  if (img) {
+    out.faqImage = img;
+    delete out.postImage;
+    delete out.bannerImage;
+  }
+  if (out.important_links) {
+    if (!out.importantLinks) out.importantLinks = out.important_links;
+    delete out.important_links;
+  }
+  if (out.important_dates) {
+    if (!out.importantDates) out.importantDates = out.important_dates;
+    delete out.important_dates;
+  }
+  if (out.application_fee) {
+    if (!out.applicationFee) out.applicationFee = out.application_fee;
+    delete out.application_fee;
+  }
+  if (out.age_limits) {
+    if (!out.ageLimit) out.ageLimit = out.age_limits;
+    delete out.age_limits;
+  }
+  if (out.vacancy_details) {
+    if (!out.vacancyDetails) out.vacancyDetails = out.vacancy_details;
+    delete out.vacancy_details;
+  }
+  return out;
+}
+
+// Prepares job props for Client Components (strips huge base64 PDFs & swaps large base64 images to cached API route)
+export function toClientJobProp(job, slug = '') {
+  if (!job || typeof job !== 'object') return job;
+  const out = compactSingleJob(job);
+  if (out.notificationPdfData || out.pdfData || out.officialPdfData) {
+    out.hasPdfData = true;
+    delete out.notificationPdfData;
+    delete out.pdfData;
+    delete out.officialPdfData;
+  }
+  if (typeof out.faqImage === 'string' && out.faqImage.startsWith('data:image/') && out.faqImage.length > 4096) {
+    const safeSlug = cleanJobId(out.slug || out.id || slug);
+    if (safeSlug) {
+      out.faqImage = `/api/post-image/${encodeURIComponent(safeSlug)}`;
+    }
+  }
+  return out;
+}
+
+function setStaticJobCache(key, value) {
+  if (STATIC_JOB_CACHE.has(key)) STATIC_JOB_CACHE.delete(key);
+  STATIC_JOB_CACHE.set(key, value);
+  while (STATIC_JOB_CACHE.size > MAX_STATIC_JOB_CACHE) {
+    const oldestKey = STATIC_JOB_CACHE.keys().next().value;
+    STATIC_JOB_CACHE.delete(oldestKey);
+  }
 }
 
 // Loads a single deduplicated job JSON from Cloudflare Static Assets (0 bytes inside Worker bundle!)
 async function loadStaticFullJobById(rawKey) {
   const key = cleanJobId(rawKey);
   if (!key || isIgnoredBotOrAssetSlug(key)) return null;
-  if (STATIC_JOB_CACHE.has(key)) return STATIC_JOB_CACHE.get(key);
+  if (STATIC_JOB_CACHE.has(key)) {
+    const hit = STATIC_JOB_CACHE.get(key);
+    setStaticJobCache(key, hit); // refresh LRU order
+    return hit;
+  }
 
   const remember = (job) => {
-    const hydrated = hydratePrecomputedJob(job);
-    if (STATIC_JOB_CACHE.size > 100) STATIC_JOB_CACHE.clear();
-    STATIC_JOB_CACHE.set(key, hydrated);
-    return hydrated;
+    const compacted = compactSingleJob(job);
+    // Avoid pinning oversized (>300 KB) job JSONs in Worker isolate RAM
+    const estSize = (compacted?.content?.length || 0) + (compacted?.faqImage?.length || 0) + (compacted?.notificationPdfData?.length || 0);
+    if (estSize <= 300000) {
+      setStaticJobCache(key, compacted);
+    }
+    return compacted;
   };
 
   // 1. Cloudflare Workers runtime: read directly from ASSETS binding (zero external HTTP)
@@ -511,59 +643,11 @@ export const getJobBySlug = cache(async (slug) => {
   if (!slug || isIgnoredBotOrAssetSlug(slug)) return null;
   const clean = cleanJobId(slug);
   if (!clean) return null;
-  const lowerSlug = String(slug).toLowerCase().trim();
 
   const isDraft = (j) => j && (j.status === 'Draft' || j.status === 'draft');
 
-  // Match against lightweight in-memory precomputed summary (zero 18 MiB bundle!)
-  const summaryList = Array.isArray(precomputedSummary) ? precomputedSummary : [];
-
-  // 1. Direct match on clean, slug, title, or aliases in static index
-  let match = summaryList.find(j => {
-    if (!j) return false;
-    if (j._safeId === clean) return true;
-    const jId = String(j.id || '').toLowerCase().trim();
-    if (jId === clean || jId === lowerSlug) return true;
-    const jSlug = String(j.slug || '').toLowerCase().trim();
-    if (jSlug === clean || jSlug === lowerSlug) return true;
-    const jTitle = String(j.title || '').toLowerCase().trim();
-    if (jTitle === lowerSlug) return true;
-    if (Array.isArray(j.aliases) && j.aliases.some(a => {
-      const ca = cleanJobId(a);
-      return ca === clean || ca === lowerSlug;
-    })) return true;
-    return false;
-  });
-
-  // 2. Loose / Normalized match (removes filler terms like -notice, -out, -now, etc.)
-  if (!match) {
-    const stripFiller = (str) =>
-      String(str || '')
-        .toLowerCase()
-        .replace(/-(notice|recruitment|online-form|form|out|now|download|check)/g, '')
-        .replace(/-+/g, '-')
-        .replace(/^-+|-+$/g, '');
-
-    const normClean = stripFiller(clean);
-    if (normClean) {
-      match = summaryList.find(j => {
-        if (!j) return false;
-        const jSlugNorm = stripFiller(j.slug || j.id);
-        return jSlugNorm && jSlugNorm === normClean;
-      });
-    }
-  }
-
-  // 3. Fallback: Fuzzy match in static index
-  if (!match) {
-    match = summaryList.find(j => {
-      if (!j) return false;
-      const jId = String(j.id || '').toLowerCase().trim();
-      const jSlug = String(j.slug || '').toLowerCase().trim();
-      return (jId && (jId.includes(clean) || clean.includes(jId))) ||
-             (jSlug && (jSlug.includes(clean) || clean.includes(jSlug)));
-    });
-  }
+  // O(1) lookup against lightweight in-memory precomputed summary (zero 18 MiB bundle!)
+  const match = findJobSummaryBySlug(slug);
 
   // Load 1-read edge-cached summary doc so we know which jobs exist in Firestore
   let liveJobs = [];
@@ -582,21 +666,18 @@ export const getJobBySlug = cache(async (slug) => {
         const liveDoc = await fetchFirestoreJobById(matchClean || clean);
         if (liveDoc) {
           if (isDraft(liveDoc)) return null;
-          return {
+          return compactSingleJob({
             ...baseJob,
             ...liveDoc,
             content: liveDoc.content || liveDoc.htmlContent || baseJob.content,
-            htmlContent: liveDoc.htmlContent || liveDoc.content || baseJob.htmlContent,
             faqImage: liveDoc.faqImage || liveDoc.postImage || liveDoc.bannerImage || baseJob.faqImage || '',
-            postImage: liveDoc.postImage || liveDoc.faqImage || liveDoc.bannerImage || baseJob.postImage || '',
-            bannerImage: liveDoc.bannerImage || liveDoc.faqImage || liveDoc.postImage || baseJob.bannerImage || '',
             faqImageLink: liveDoc.faqImageLink || baseJob.faqImageLink || '',
             faqImageCaption: liveDoc.faqImageCaption || baseJob.faqImageCaption || '',
-          };
+          });
         }
       } catch (_) {}
     }
-    return isDraft(baseJob) ? null : baseJob;
+    return isDraft(baseJob) ? null : compactSingleJob(baseJob);
   }
 
   // 5. Check edge-cached live jobs summary (covers custom slugs & newly published posts without extra queries)
@@ -614,17 +695,17 @@ export const getJobBySlug = cache(async (slug) => {
       const fullDoc = await fetchFirestoreJobById(targetId);
       if (fullDoc) {
         if (isDraft(fullDoc)) return null;
-        return { ...liveMatch, ...fullDoc };
+        return compactSingleJob({ ...liveMatch, ...fullDoc });
       }
     } catch (_) {}
-    return liveMatch;
+    return compactSingleJob(liveMatch);
   }
 
   // 6. Single-doc edge-cached lookup (covers posts published in the last 5m before summary cache refresh; 404s cached 30m)
   try {
     const directDoc = await fetchFirestoreJobById(clean);
     if (directDoc && (directDoc.content || directDoc.htmlContent || directDoc.title)) {
-      return isDraft(directDoc) ? null : directDoc;
+      return isDraft(directDoc) ? null : compactSingleJob(directDoc);
     }
   } catch (_) {}
 

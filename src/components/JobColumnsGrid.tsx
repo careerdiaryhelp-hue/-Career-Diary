@@ -83,11 +83,11 @@ export default function JobColumnsGrid({
               {displayedJobs.map((job, idx) => (
                 <React.Fragment key={job.id || idx}>
                   {renderJobItem(job, isSingle)}
-                  {(isSingle ? (idx > 0 && (idx + 1) % 5 === 0) : idx === 4) && (
+                  {(isSingle ? (idx > 0 && (idx + 1) % 5 === 0) : (idx === 4 && colIndex % 3 === 1)) && (
                     <HomeColumnInfeedAd
                       adId={`home-col-${col.key}-${colIndex}-${idx}`}
-                      adSlot={GRID_DISPLAY_SLOTS[(isSingle ? Math.floor(idx / 5) : colIndex) % GRID_DISPLAY_SLOTS.length]}
-                      priority={!isSingle && colIndex < 3}
+                      adSlot={GRID_DISPLAY_SLOTS[(isSingle ? Math.floor(idx / 5) : Math.floor(colIndex / 3)) % GRID_DISPLAY_SLOTS.length]}
+                      priority={!isSingle && colIndex === 1}
                     />
                   )}
                 </React.Fragment>
