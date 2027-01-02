@@ -6,29 +6,75 @@ import { extractQuestionsFromContent } from '../../../../data/questionExtractor'
 import { notFound } from 'next/navigation';
 import { Metadata } from 'next';
 
-export const dynamicParams = true;
-export const revalidate = 3600;
+export const dynamic = 'force-static';
+export const dynamicParams = false;
+
+const SAFE_SEGMENT_RE = /^[a-zA-Z0-9_-]+$/;
 
 export async function generateStaticParams() {
   const sets = getAllQuizSets();
+  const seen = new Set<string>();
   const params: { exam: string; set: string }[] = [];
 
+  const pushParam = (rawExam: string, rawSet: string) => {
+    const e = String(rawExam || '').trim();
+    const s = String(rawSet || '').trim();
+    if (!e || !s || !SAFE_SEGMENT_RE.test(e) || !SAFE_SEGMENT_RE.test(s)) return;
+    const key = `${e.toLowerCase()}/${s.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    params.push({ exam: e, set: s });
+  };
+
   for (const s of sets) {
-    params.push({ exam: s.examSlug, set: s.setSlug });
+    pushParam(s.examSlug, s.setSlug);
     const hyphenated = s.setSlug.replace(/^set(\d+)$/, 'set-$1');
     if (hyphenated !== s.setSlug) {
-      params.push({ exam: s.examSlug, set: hyphenated });
+      pushParam(s.examSlug, hyphenated);
     }
     const numOnly = s.setSlug.replace(/^set(\d+)$/, '$1');
     if (numOnly !== s.setSlug && numOnly) {
-      params.push({ exam: s.examSlug, set: numOnly });
+      pushParam(s.examSlug, numOnly);
     }
   }
 
   // Ensure high-priority BSSC routes are statically generated
-  params.push({ exam: 'bssc-cgl-4-bso-aso-293', set: 'set12' });
-  params.push({ exam: 'bssc-cgl-4-bso-aso-293', set: 'set-12' });
-  params.push({ exam: 'bssc-cgl-4-bso-aso-293', set: '12' });
+  pushParam('bssc-cgl-4-bso-aso-293', 'set12');
+  pushParam('bssc-cgl-4-bso-aso-293', 'set-12');
+  pushParam('bssc-cgl-4-bso-aso-293', '12');
+
+  // Include all precomputed dynamic Test Series sets from Firestore (skip sets without questions)
+  try {
+    const allDynamic = await fetchTestSeriesOnce();
+    for (const s of Array.isArray(allDynamic) ? allDynamic : []) {
+      if (!s || s.status === 'Draft' || s.status === 'draft') continue;
+      if (typeof s.totalQuestions === 'number' && s.totalQuestions <= 0) continue;
+      const examSlug = String(s.examSlug || s.exam || '')
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const setSlug = String(s.setSlug || s.set || s.slug || s.id || '')
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      if (examSlug && setSlug) {
+        pushParam(examSlug, setSlug);
+        const compactSet = setSlug.replace(/-/g, '');
+        if (compactSet && compactSet !== setSlug) {
+          pushParam(examSlug, compactSet);
+        }
+      }
+      // Honor explicit urlPath like /test-series/<exam>/<set>
+      if (typeof s.urlPath === 'string' && s.urlPath.startsWith('/test-series/')) {
+        const parts = s.urlPath.split('/').filter(Boolean);
+        if (parts.length === 3) {
+          pushParam(parts[1], parts[2]);
+        }
+      }
+    }
+  } catch (_) {}
 
   return params;
 }
@@ -140,14 +186,10 @@ export async function generateMetadata({
 
 export default async function TestSeriesSetRoute({
   params,
-  searchParams,
 }: {
   params: Promise<{ exam: string; set: string }>;
-  searchParams?: Promise<{ mode?: string }>;
 }) {
   const { exam, set: setParam } = await params;
-  const resolvedSearchParams = searchParams ? await searchParams : {};
-  const initialMode = resolvedSearchParams?.mode === 'test' ? 'test' : 'study';
 
   const set = await getTestSeriesForRoute(exam, setParam);
 
@@ -155,5 +197,6 @@ export default async function TestSeriesSetRoute({
     notFound();
   }
 
-  return <StudyQuizPage initialSlug={set.slug || set.id} initialSet={set} initialMode={initialMode} />;
+  // ?mode=test / ?mode=study is read client-side in StudyQuizPage so this route stays 100% static (0ms CDN).
+  return <StudyQuizPage initialSlug={set.slug || set.id} initialSet={set} initialMode="study" />;
 }

@@ -638,6 +638,27 @@ export async function getTopRecentJobsSummary(limit = 15) {
     .slice(0, limit);
 }
 
+// Helper for generateStaticParams() across the 7 canonical detail routes (job/result/admitcard/etc.)
+export function getStaticJobParamsForPrefix(prefix, getJobUrlFn) {
+  const target = `/${String(prefix || '').replace(/^\/+|\/+$/g, '').toLowerCase()}/`;
+  const seen = new Set();
+  const params = [];
+  for (const j of Array.isArray(precomputedSummary) ? precomputedSummary : []) {
+    if (!j || j.isExternal) continue;
+    if (j.status === 'Draft' || j.status === 'draft') continue;
+    if (j.isTestSeries || j.isChunk || j.isPyq || j.isCurrentAffairs) continue;
+    const rawId = String(j.id || j.slug || '').trim();
+    if (!rawId || seen.has(rawId) || isIgnoredBotOrAssetSlug(rawId) || !/^[a-zA-Z0-9_-]+$/.test(rawId)) continue;
+    if (rawId.startsWith('ts_') || rawId.startsWith('pyq_') || rawId.startsWith('ca_') || rawId.startsWith('settings_')) continue;
+    const url = typeof getJobUrlFn === 'function' ? getJobUrlFn(j) : '';
+    if (url && url.startsWith(target)) {
+      seen.add(rawId);
+      params.push({ slug: rawId });
+    }
+  }
+  return params;
+}
+
 // React cache deduplicates calls within the same request lifecycle (e.g. generateMetadata + Page)
 export const getJobBySlug = cache(async (slug) => {
   if (!slug || isIgnoredBotOrAssetSlug(slug)) return null;
@@ -648,6 +669,16 @@ export const getJobBySlug = cache(async (slug) => {
 
   // O(1) lookup against lightweight in-memory precomputed summary (zero 18 MiB bundle!)
   const match = findJobSummaryBySlug(slug);
+
+  // During `next build`, scripts/precompute.js already fetched live Firestore and wrote static JSONs.
+  // Serve directly from disk so SSG over 430+ pages triggers 0 redundant Firestore HTTP calls / 429s.
+  const isBuildPhase = typeof process !== 'undefined' && process.env?.NEXT_PHASE === 'phase-production-build';
+  if (isBuildPhase && match) {
+    const matchClean = cleanJobId(match._safeId || match.id || match.slug || clean);
+    const staticFull = await loadStaticFullJobById(matchClean || clean);
+    const baseJob = staticFull || match;
+    return isDraft(baseJob) ? null : compactSingleJob(baseJob);
+  }
 
   // Load 1-read edge-cached summary doc so we know which jobs exist in Firestore
   let liveJobs = [];

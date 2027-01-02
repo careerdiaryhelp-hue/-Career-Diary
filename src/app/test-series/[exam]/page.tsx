@@ -6,12 +6,39 @@ import { notFound } from 'next/navigation';
 import { Metadata } from 'next';
 import { getCurrentYearIST } from '../../../utils/year';
 
-export const dynamicParams = true;
-export const revalidate = 3600;
+export const dynamic = 'force-static';
+export const dynamicParams = false;
+
+const SAFE_SEGMENT_RE = /^[a-zA-Z0-9_-]+$/;
 
 export async function generateStaticParams() {
-  const exams = getAllExamSlugs();
-  return exams.map((exam) => ({ exam }));
+  const seen = new Set<string>();
+  const params: { exam: string }[] = [];
+  const pushExam = (raw: string) => {
+    const e = String(raw || '').trim();
+    if (!e || !SAFE_SEGMENT_RE.test(e)) return;
+    const key = e.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    params.push({ exam: e });
+  };
+
+  for (const exam of getAllExamSlugs()) {
+    pushExam(exam);
+  }
+  try {
+    const allDynamic = await fetchTestSeriesOnce();
+    for (const s of Array.isArray(allDynamic) ? allDynamic : []) {
+      if (!s || s.status === 'Draft' || s.status === 'draft') continue;
+      const slug = String(s.examSlug || s.exam || '')
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      if (slug) pushExam(slug);
+    }
+  } catch (_) {}
+  return params;
 }
 
 const getSetsForExam = cache(async (exam: string) => {
@@ -70,14 +97,10 @@ export async function generateMetadata({
 
 export default async function TestSeriesExamRoute({
   params,
-  searchParams,
 }: {
   params: Promise<{ exam: string }>;
-  searchParams?: Promise<{ mode?: string }>;
 }) {
   const { exam } = await params;
-  const resolvedSearchParams = searchParams ? await searchParams : {};
-  const initialMode = resolvedSearchParams?.mode === 'test' ? 'test' : (resolvedSearchParams?.mode === 'study' ? 'study' : 'hub');
 
   const sets = await getSetsForExam(exam);
 
@@ -85,5 +108,6 @@ export default async function TestSeriesExamRoute({
     notFound();
   }
 
-  return <StudyQuizPage initialSlug={sets[0].slug || sets[0].id} initialSet={sets[0]} initialMode={initialMode} />;
+  // ?mode=test / ?mode=study is read client-side in StudyQuizPage so this route stays 100% static (0ms CDN).
+  return <StudyQuizPage initialSlug={sets[0].slug || sets[0].id} initialSet={sets[0]} initialMode="hub" />;
 }

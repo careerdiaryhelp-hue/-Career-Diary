@@ -2,7 +2,24 @@ import { notFound } from 'next/navigation';
 import { fetchPyqBySlug, fetchPyqOnce, isFirestoreQuotaExceeded } from '../../../firebase';
 import PyqQuizClient from '../../../components/PyqQuizClient';
 
-export const revalidate = 3600;
+export const dynamic = 'force-static';
+export const dynamicParams = false;
+
+export async function generateStaticParams() {
+  const seen = new Set<string>();
+  const params: { slug: string }[] = [];
+  try {
+    const posts = await fetchPyqOnce();
+    for (const p of Array.isArray(posts) ? posts : []) {
+      if (!p || p.status === 'Draft' || p.status === 'draft') continue;
+      const slug = String(p.slug || p.id || '').trim();
+      if (!slug || seen.has(slug) || !/^[a-zA-Z0-9_-]+$/.test(slug)) continue;
+      seen.add(slug);
+      params.push({ slug });
+    }
+  } catch (_) {}
+  return params;
+}
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;

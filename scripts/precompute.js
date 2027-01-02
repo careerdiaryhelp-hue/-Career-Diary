@@ -12,6 +12,7 @@ const __dirname = path.dirname(__filename);
   const { admissionsData } = await import('../src/data/admissionsData.js');
   const { syllabusData } = await import('../src/data/syllabusData.js');
   const { importantData } = await import('../src/data/importantData.js');
+  const { getJobUrl } = await import('../src/data/categoryHelpers.js');
 
   function cleanJobId(id) {
     if (!id) return '';
@@ -20,6 +21,36 @@ const __dirname = path.dirname(__filename);
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '');
+  }
+
+  function cleanDocIdKeepUnderscore(id) {
+    if (!id) return '';
+    const cleaned = String(id)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    return cleaned.length > 400 ? cleaned.slice(0, 400).replace(/-+$/g, '') : cleaned;
+  }
+
+  function stripQuizListItem(item) {
+    if (!item || typeof item !== 'object') return null;
+    const copy = { ...item };
+    const qs = Array.isArray(copy.questions) ? copy.questions : null;
+    if (qs && (!copy.totalQuestions || Number(copy.totalQuestions) < qs.length)) {
+      copy.totalQuestions = qs.length;
+    }
+    if (qs && qs.length > 0 && !copy.optionCount) {
+      const hasFifth = qs.some((q) => {
+        if (!q || !q.options || typeof q.options !== 'object') return false;
+        return Object.keys(q.options).some((k) => String(k).trim().toUpperCase() === 'E' && String(q.options[k] || '').trim() !== '');
+      });
+      if (hasFifth) copy.optionCount = 5;
+    }
+    delete copy.content;
+    delete copy.htmlContent;
+    delete copy.questions;
+    return copy;
   }
 
   function summarizeJobForList(job) {
@@ -353,5 +384,168 @@ const __dirname = path.dirname(__filename);
   const sitemapIndexXml = `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n\t<sitemap>\n\t\t<loc>https://careerdiary.in/post-sitemap.xml</loc>\n\t\t<lastmod>${todayIso}</lastmod>\n\t</sitemap>\n</sitemapindex>\n`;
   fs.writeFileSync(path.join(__dirname, '../public/sitemap.xml'), sitemapIndexXml);
 
-  console.log(`Precomputed ${SORTED_STATIC_JOBS.length} jobs and generated sitemap with ${staticRoutes.length + jobXmlEntries.length} URLs.`);
+  // Write canonical root-slug redirect map so scripts/copy_static_assets.js emits 0ms Cloudflare _redirects
+  const jobRedirects = {};
+  for (const j of SORTED_STATIC_JOBS) {
+    if (!j || j.isExternal) continue;
+    const rawId = String(j.id || j.slug || '').trim();
+    if (!rawId || rawId.includes('/') || rawId.includes('.')) continue;
+    if (j.status === 'Draft' || j.status === 'draft') continue;
+    const targetUrl = getJobUrl(j);
+    if (targetUrl && targetUrl !== '/' && targetUrl !== `/${rawId}` && /^\/(job|result|admitcard|answerkey|admission|syllabus|important)\/[a-zA-Z0-9_-]+$/.test(targetUrl)) {
+      jobRedirects[rawId] = targetUrl;
+    }
+  }
+  fs.writeFileSync(
+    path.join(__dirname, '../public/precomputed/jobs-redirects.json'),
+    JSON.stringify(jobRedirects)
+  );
+
+  // ─── Precompute Current Affairs, PYQ & Test Series (slim index + full per-item JSONs) ───
+  function parseFsVal(val) {
+    if (!val) return null;
+    if ('stringValue' in val) return val.stringValue;
+    if ('integerValue' in val) return Number(val.integerValue);
+    if ('doubleValue' in val) return Number(val.doubleValue);
+    if ('booleanValue' in val) return val.booleanValue;
+    if ('timestampValue' in val) return val.timestampValue;
+    if ('arrayValue' in val) return (val.arrayValue.values || []).map(parseFsVal);
+    if ('mapValue' in val) {
+      const r = {};
+      for (const [k, v] of Object.entries(val.mapValue.fields || {})) r[k] = parseFsVal(v);
+      return r;
+    }
+    return null;
+  }
+
+  async function fetchFsDoc(docId) {
+    try {
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), 12000);
+      const res = await fetch(
+        `https://firestore.googleapis.com/v1/projects/careerdiary-f2e0a/databases/(default)/documents/jobs/${encodeURIComponent(docId)}`,
+        { signal: controller.signal }
+      );
+      clearTimeout(t);
+      if (!res.ok) return null;
+      const raw = await res.json();
+      if (!raw || !raw.fields) return null;
+      const parsed = {};
+      for (const [k, v] of Object.entries(raw.fields)) parsed[k] = parseFsVal(v);
+      const id = raw.name ? raw.name.split('/').pop() : docId;
+      return { id, ...parsed };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function mapWithConcurrency(items, limit, fn) {
+    let idx = 0;
+    const results = new Array(items.length);
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (idx < items.length) {
+        const cur = idx++;
+        results[cur] = await fn(items[cur], cur);
+      }
+    });
+    await Promise.all(workers);
+    return results;
+  }
+
+  async function precomputeQuizCollection({ listDocId, prefix, dirName }) {
+    const outDir = path.join(__dirname, '../public/precomputed', dirName);
+    fs.mkdirSync(outDir, { recursive: true });
+    const indexPath = path.join(outDir, 'index.json');
+
+    let existingIndex = [];
+    try {
+      if (fs.existsSync(indexPath)) {
+        const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+        if (Array.isArray(parsed)) existingIndex = parsed;
+      }
+    } catch (_) {}
+
+    const listDoc = await fetchFsDoc(listDocId);
+    const rawItems = Array.isArray(listDoc?.items) ? listDoc.items : existingIndex;
+
+    const seen = new Set();
+    const fullCandidates = [];
+    for (const item of rawItems) {
+      if (!item) continue;
+      if (item.status === 'Draft' || item.status === 'draft') continue;
+      const baseKey = cleanDocIdKeepUnderscore(item.slug || item.id || item.title).replace(new RegExp(`^${prefix}`), '');
+      if (!baseKey || seen.has(baseKey)) continue;
+      seen.add(baseKey);
+      fullCandidates.push({ baseKey, item });
+    }
+
+    const slimItems = [];
+    await mapWithConcurrency(fullCandidates, 6, async ({ baseKey, item }) => {
+      const itemPath = path.join(outDir, `${baseKey}.json`);
+      let existingDisk = null;
+      try {
+        if (fs.existsSync(itemPath)) {
+          existingDisk = JSON.parse(fs.readFileSync(itemPath, 'utf8'));
+        }
+      } catch (_) {}
+
+      // Prefer live Firestore full doc when listDoc succeeded, or reuse existing disk JSON if unchanged / offline
+      const isUnchangedOnDisk =
+        existingDisk &&
+        existingDisk.updatedAt &&
+        item.updatedAt &&
+        String(existingDisk.updatedAt) === String(item.updatedAt) &&
+        ((Array.isArray(existingDisk.questions) && existingDisk.questions.length > 0) || Boolean(existingDisk.content));
+
+      let fullDoc = isUnchangedOnDisk ? existingDisk : null;
+      if (!fullDoc && listDoc) {
+        const fetched = await fetchFsDoc(`${prefix}${baseKey}`);
+        if (fetched) {
+          if (fetched.isChunked && Number(fetched.chunkCount) >= 1) {
+            const chunks = [];
+            for (let c = 0; c < Number(fetched.chunkCount); c++) {
+              const ch = await fetchFsDoc(`${prefix}${baseKey}_c${c}`);
+              if (ch && Array.isArray(ch.questions)) chunks.push(...ch.questions);
+            }
+            if (chunks.length > 0) fetched.questions = chunks;
+          }
+          // Avoid saving duplicate huge raw HTML content when structured questions are present
+          const hasQuestions = Array.isArray(fetched.questions) && fetched.questions.length > 0;
+          if (hasQuestions && typeof fetched.content === 'string' && fetched.content.length > 5000) {
+            fetched.content = '';
+          }
+          fullDoc = {
+            ...item,
+            ...fetched,
+            id: cleanDocIdKeepUnderscore(fetched.id || baseKey).replace(new RegExp(`^${prefix}`), '') || baseKey,
+            slug: cleanDocIdKeepUnderscore(fetched.slug || baseKey).replace(new RegExp(`^${prefix}`), '') || baseKey,
+          };
+        }
+      }
+      if (!fullDoc) {
+        fullDoc = existingDisk || { ...item, id: baseKey, slug: baseKey };
+      }
+      if (fullDoc && (fullDoc.title || (Array.isArray(fullDoc.questions) && fullDoc.questions.length > 0) || fullDoc.content)) {
+        // Compute accurate totalQuestions/optionCount from fullDoc before slimming index entry
+        const slim = stripQuizListItem({ ...item, ...fullDoc, id: baseKey, slug: baseKey });
+        if (slim) slimItems.push(slim);
+        fs.writeFileSync(itemPath, JSON.stringify(fullDoc));
+      }
+    });
+
+    // Preserve original ordering from rawItems
+    const orderMap = new Map(fullCandidates.map((c, i) => [c.baseKey, i]));
+    slimItems.sort((a, b) => (orderMap.get(a.slug) ?? 9999) - (orderMap.get(b.slug) ?? 9999));
+
+    if (slimItems.length > 0 || !fs.existsSync(indexPath)) {
+      fs.writeFileSync(indexPath, JSON.stringify(slimItems));
+    }
+    console.log(`Precomputed ${slimItems.length} ${dirName} items (${fs.existsSync(indexPath) ? (fs.statSync(indexPath).size / 1024).toFixed(1) : '0.0'} KB index).`);
+  }
+
+  await precomputeQuizCollection({ listDocId: 'settings_currentAffairs', prefix: 'ca_', dirName: 'current-affairs' });
+  await precomputeQuizCollection({ listDocId: 'settings_pyq', prefix: 'pyq_', dirName: 'pyq' });
+  await precomputeQuizCollection({ listDocId: 'settings_testSeries', prefix: 'ts_', dirName: 'test-series' });
+
+  console.log(`Precomputed ${SORTED_STATIC_JOBS.length} jobs, ${Object.keys(jobRedirects).length} root redirects, and generated sitemap with ${staticRoutes.length + jobXmlEntries.length} URLs.`);
 })();

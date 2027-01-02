@@ -1,11 +1,16 @@
-import { isResult, isAdmitCard, isAnswerKey, isAdmission, isSyllabus, isDocument, isImportant } from '../../../data/categoryHelpers';
-import { getJobBySlug, getAllJobsServer, getTopRecentJobsSummary, getSocialImageUrl, toClientJobProp } from '../../../utils/jobsService';
+import { isResult, isAdmitCard, isAnswerKey, isAdmission, isSyllabus, isDocument, isImportant, getJobUrl } from '../../../data/categoryHelpers';
+import { getJobBySlug, getAllJobsServer, getTopRecentJobsSummary, getSocialImageUrl, toClientJobProp, getStaticJobParamsForPrefix } from '../../../utils/jobsService';
 import JobDetailWrapper from '../../../components/JobDetailWrapper';
 import { notFound, redirect } from 'next/navigation';
 import { resolveDestinationUrl } from '../../../utils/redirectService';
 import { getCurrentYearIST } from '../../../utils/year';
 
-export const revalidate = 3600; // 1-hour edge cache protects Firestore quota
+export const dynamic = 'force-static';
+export const dynamicParams = false;
+
+export async function generateStaticParams() {
+  return getStaticJobParamsForPrefix('admission', getJobUrl);
+}
 
 export async function generateMetadata({ params }) {
   const { slug } = await params;

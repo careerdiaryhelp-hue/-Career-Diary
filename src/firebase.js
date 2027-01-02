@@ -2238,7 +2238,54 @@ export function subscribeToCurrentAffairs(onUpdate, onError) {
   };
 }
 
+function isBuildPhase() {
+  return typeof process !== 'undefined' && process.env?.NEXT_PHASE === 'phase-production-build';
+}
+
+async function loadPrecomputedJson(relPath) {
+  try {
+    if (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function') {
+      const fsMod = process.getBuiltinModule('node:fs/promises');
+      const pathMod = process.getBuiltinModule('node:path');
+      if (fsMod && pathMod) {
+        const fullPath = pathMod.join(process.cwd(), 'public', 'precomputed', relPath);
+        const raw = await fsMod.readFile(fullPath, 'utf8');
+        return JSON.parse(raw);
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+export function stripHeavyListItemFields(item) {
+  if (!item || typeof item !== 'object') return item;
+  const copy = { ...item };
+  const qs = Array.isArray(copy.questions) ? copy.questions : null;
+  if (qs && (!copy.totalQuestions || Number(copy.totalQuestions) < qs.length)) {
+    copy.totalQuestions = qs.length;
+  }
+  if (qs && qs.length > 0 && !copy.optionCount) {
+    const hasFifth = qs.some((q) => {
+      if (!q || !q.options || typeof q.options !== 'object') return false;
+      return Object.keys(q.options).some(
+        (k) => String(k).trim().toUpperCase() === 'E' && String(q.options[k] || '').trim() !== ''
+      );
+    });
+    if (hasFifth) copy.optionCount = 5;
+  }
+  delete copy.content;
+  delete copy.htmlContent;
+  delete copy.questions;
+  return copy;
+}
+
 export async function fetchCurrentAffairsOnce(forceFresh = false) {
+  if (!forceFresh && isBuildPhase()) {
+    const pre = await loadPrecomputedJson('current-affairs/index.json');
+    if (Array.isArray(pre) && pre.length > 0) {
+      return pre.map(stripHeavyListItemFields);
+    }
+  }
   const now = Date.now();
   if (!forceFresh && caCache.data && now - caCache.timestamp < 300000) {
     return caCache.data;
@@ -2250,10 +2297,11 @@ export async function fetchCurrentAffairsOnce(forceFresh = false) {
   const runFetch = async () => {
     try {
       if (!forceFresh) {
-        const edgeHit = await readEdgeCacheJson('current_affairs_v1');
+        const edgeHit = await readEdgeCacheJson('current_affairs_v2');
         if (edgeHit && Array.isArray(edgeHit.items)) {
-          caCache = { data: edgeHit.items, timestamp: Date.now() };
-          return edgeHit.items;
+          const slim = edgeHit.items.map(stripHeavyListItemFields);
+          caCache = { data: slim, timestamp: Date.now() };
+          return slim;
         }
       }
 
@@ -2270,14 +2318,14 @@ export async function fetchCurrentAffairsOnce(forceFresh = false) {
         const parsed = parseFirestoreDoc(data);
         if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
           const { initialCurrentAffairs } = await import('./data/initialCurrentAffairs.js');
-          const merged = [...parsed.items];
-          const seen = new Set(parsed.items.map(p => p.id || p.slug));
+          const merged = parsed.items.map(stripHeavyListItemFields);
+          const seen = new Set(merged.map(p => p.id || p.slug));
           (initialCurrentAffairs || []).forEach(p => {
             const key = p.id || p.slug;
-            if (!seen.has(key)) merged.push(p);
+            if (!seen.has(key)) merged.push(stripHeavyListItemFields(p));
           });
           caCache = { data: merged, timestamp: Date.now() };
-          await writeEdgeCacheJson('current_affairs_v1', { items: merged }, 300);
+          await writeEdgeCacheJson('current_affairs_v2', { items: merged }, 300);
           return merged;
         }
       }
@@ -2287,16 +2335,23 @@ export async function fetchCurrentAffairsOnce(forceFresh = false) {
 
     if (caCache.data) return caCache.data;
     const { initialCurrentAffairs } = await import('./data/initialCurrentAffairs.js');
-    return initialCurrentAffairs || [];
+    return (initialCurrentAffairs || []).map(stripHeavyListItemFields);
   };
 
   if (forceFresh) return runFetch();
-  return withInFlightDedup('current_affairs_v1', runFetch);
+  return withInFlightDedup('current_affairs_v2', runFetch);
 }
 
 export async function fetchCurrentAffairsBySlug(slug) {
   if (!slug) return null;
   const rawClean = cleanJobId(slug).replace(/^ca_/, '');
+
+  if (isBuildPhase()) {
+    const pre = await loadPrecomputedJson(`current-affairs/${rawClean}.json`);
+    if (pre && (pre.title || pre.content || (Array.isArray(pre.questions) && pre.questions.length > 0))) {
+      return pre;
+    }
+  }
 
   const reassembleChunksIfNeeded = async (targetDoc) => {
     if (!targetDoc) return targetDoc;
@@ -2510,6 +2565,12 @@ export function subscribeToPyq(onUpdate, onError) {
 }
 
 export async function fetchPyqOnce(forceFresh = false) {
+  if (!forceFresh && isBuildPhase()) {
+    const pre = await loadPrecomputedJson('pyq/index.json');
+    if (Array.isArray(pre) && pre.length > 0) {
+      return pre.map(stripHeavyListItemFields);
+    }
+  }
   const now = Date.now();
   if (!forceFresh && pyqCache.data && now - pyqCache.timestamp < 300000) {
     return pyqCache.data;
@@ -2521,10 +2582,11 @@ export async function fetchPyqOnce(forceFresh = false) {
   const runFetch = async () => {
     try {
       if (!forceFresh) {
-        const edgeHit = await readEdgeCacheJson('pyq_v1');
+        const edgeHit = await readEdgeCacheJson('pyq_v2');
         if (edgeHit && Array.isArray(edgeHit.items)) {
-          pyqCache = { data: edgeHit.items, timestamp: Date.now() };
-          return edgeHit.items;
+          const slim = edgeHit.items.map(stripHeavyListItemFields);
+          pyqCache = { data: slim, timestamp: Date.now() };
+          return slim;
         }
       }
 
@@ -2541,14 +2603,14 @@ export async function fetchPyqOnce(forceFresh = false) {
         const parsed = parseFirestoreDoc(data);
         if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
           const { initialPyq } = await import('./data/initialPyq.js');
-          const merged = [...parsed.items];
-          const seen = new Set(parsed.items.map(p => p.id || p.slug));
+          const merged = parsed.items.map(stripHeavyListItemFields);
+          const seen = new Set(merged.map(p => p.id || p.slug));
           (initialPyq || []).forEach(p => {
             const key = p.id || p.slug;
-            if (!seen.has(key)) merged.push(p);
+            if (!seen.has(key)) merged.push(stripHeavyListItemFields(p));
           });
           pyqCache = { data: merged, timestamp: Date.now() };
-          await writeEdgeCacheJson('pyq_v1', { items: merged }, 300);
+          await writeEdgeCacheJson('pyq_v2', { items: merged }, 300);
           return merged;
         }
       }
@@ -2558,16 +2620,23 @@ export async function fetchPyqOnce(forceFresh = false) {
 
     if (pyqCache.data) return pyqCache.data;
     const { initialPyq } = await import('./data/initialPyq.js');
-    return initialPyq || [];
+    return (initialPyq || []).map(stripHeavyListItemFields);
   };
 
   if (forceFresh) return runFetch();
-  return withInFlightDedup('pyq_v1', runFetch);
+  return withInFlightDedup('pyq_v2', runFetch);
 }
 
 export async function fetchPyqBySlug(slug) {
   if (!slug) return null;
   const rawClean = cleanJobId(slug).replace(/^pyq_/, '');
+
+  if (isBuildPhase()) {
+    const pre = await loadPrecomputedJson(`pyq/${rawClean}.json`);
+    if (pre && (pre.title || pre.content || (Array.isArray(pre.questions) && pre.questions.length > 0))) {
+      return pre;
+    }
+  }
 
   const reassembleChunksIfNeeded = async (targetDoc) => {
     if (!targetDoc) return targetDoc;
@@ -2784,6 +2853,12 @@ export function subscribeToTestSeries(onUpdate, onError) {
 }
 
 export async function fetchTestSeriesOnce(forceFresh = false) {
+  if (!forceFresh && isBuildPhase()) {
+    const pre = await loadPrecomputedJson('test-series/index.json');
+    if (Array.isArray(pre) && pre.length > 0) {
+      return pre.map(stripHeavyListItemFields);
+    }
+  }
   const now = Date.now();
   if (!forceFresh && testSeriesCache.data && now - testSeriesCache.timestamp < 300000) {
     return testSeriesCache.data;
@@ -2795,10 +2870,11 @@ export async function fetchTestSeriesOnce(forceFresh = false) {
   const runFetch = async () => {
     try {
       if (!forceFresh) {
-        const edgeHit = await readEdgeCacheJson('test_series_v1');
+        const edgeHit = await readEdgeCacheJson('test_series_v2');
         if (edgeHit && Array.isArray(edgeHit.items)) {
-          testSeriesCache = { data: edgeHit.items, timestamp: Date.now() };
-          return edgeHit.items;
+          const slim = edgeHit.items.map(stripHeavyListItemFields);
+          testSeriesCache = { data: slim, timestamp: Date.now() };
+          return slim;
         }
       }
 
@@ -2815,14 +2891,14 @@ export async function fetchTestSeriesOnce(forceFresh = false) {
         const parsed = parseFirestoreDoc(data);
         if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
           const { initialTestSeries } = await import('./data/initialTestSeries.js');
-          const merged = [...parsed.items];
-          const seen = new Set(parsed.items.map(p => p.id || p.slug));
+          const merged = parsed.items.map(stripHeavyListItemFields);
+          const seen = new Set(merged.map(p => p.id || p.slug));
           (initialTestSeries || []).forEach(p => {
             const key = p.id || p.slug;
-            if (!seen.has(key)) merged.push(p);
+            if (!seen.has(key)) merged.push(stripHeavyListItemFields(p));
           });
           testSeriesCache = { data: merged, timestamp: Date.now() };
-          await writeEdgeCacheJson('test_series_v1', { items: merged }, 300);
+          await writeEdgeCacheJson('test_series_v2', { items: merged }, 300);
           return merged;
         }
       }
@@ -2832,16 +2908,23 @@ export async function fetchTestSeriesOnce(forceFresh = false) {
 
     if (testSeriesCache.data) return testSeriesCache.data;
     const { initialTestSeries } = await import('./data/initialTestSeries.js');
-    return initialTestSeries || [];
+    return (initialTestSeries || []).map(stripHeavyListItemFields);
   };
 
   if (forceFresh) return runFetch();
-  return withInFlightDedup('test_series_v1', runFetch);
+  return withInFlightDedup('test_series_v2', runFetch);
 }
 
 export async function fetchTestSeriesBySlug(slug) {
   if (!slug) return null;
   const rawClean = cleanJobId(slug).replace(/^ts_/, '');
+
+  if (isBuildPhase()) {
+    const pre = await loadPrecomputedJson(`test-series/${rawClean}.json`);
+    if (pre && (pre.title || pre.content || (Array.isArray(pre.questions) && pre.questions.length > 0))) {
+      return pre;
+    }
+  }
 
   // Helper to reassemble chunks if doc was split
   const reassembleChunksIfNeeded = async (targetDoc) => {

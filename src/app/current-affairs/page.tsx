@@ -2,7 +2,7 @@ import { fetchCurrentAffairsOnce } from '../../firebase';
 import CurrentAffairsListingClient from '../../components/CurrentAffairsListingClient';
 import { getCurrentYearIST } from '../../utils/year';
 
-export const dynamic = 'force-dynamic'; // Served live via Worker with 5-min Cloudflare edge-cached fetchCurrentAffairsOnce
+export const dynamic = 'force-static'; // Pre-rendered at build time for 0ms Cloudflare CDN serving; client refreshes live via /api/current-affairs
 
 const currentYear = getCurrentYearIST();
 
